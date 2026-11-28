@@ -60,9 +60,16 @@ def test_large_tool_heavy_request_is_served(client):
     assert len(str(body)) > 140_000  # ~150 KB on the wire
     r = client.post("/v1/chat/completions", json=body, headers=auth("hermes"))
     assert r.status_code == 200
-    # The small-window Groq free models (8k tpm) must be skipped for a
-    # prompt this size, not attempted and failed.
-    assert not r.headers["X-Sovereign-Model"].startswith("groq/")
+    # Premise updated (v0.11.0): the original assertion — Groq must not
+    # serve — rested on the retired 8k-TPM free-tier window. The
+    # registry now carries Groq's 250k-TPM Developer window, and under
+    # quality-first routing the qualified free leader for tool turns
+    # IS groq/gpt-oss-120b: it fits the prompt (context-fit gate still
+    # applies) and serving here is the directive working, not a leak.
+    # The invariant that survives: a too-large prompt is served by a
+    # model whose window fits it, never attempted-and-failed on a
+    # small-window model.
+    assert r.headers["X-Sovereign-Model"] == "groq/gpt-oss-120b"
 
 
 def test_failover_then_recovery(client):

@@ -114,7 +114,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.10.11"
+VERSION = "0.11.0"
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
 # a client sends is dropped so provider-specific junk cannot leak across
@@ -551,6 +551,58 @@ def _selection_quality(entry: ModelEntry, task_class: str,
         if measured is not None:
             return min(measured, base)
     return base
+
+
+def _held_out_reason(entry: ModelEntry, task_class: str,
+                     has_tools: bool,
+                     tool_flagged: set) -> Optional[str]:
+    """Quality-first hold-out (v0.11.0): why this FREE entry is held
+    into the tail on a tool-bearing turn, or None.
+
+    Two grounds, flagged first (it is the measured-production signal):
+    the entry is flagged by the production tool-error tracker
+    (``tool_error_rate_excluded``), or its selection quality is below
+    TOOL_FREE_FLOOR (``free_quality_floor``). Paid/premium entries are
+    never held by this rule (flagged paid keeps the v0.10.2 within-tier
+    demotion), and non-tool turns hold nothing. Selection
+    (build_candidates), the sticky guard and the governor narrowing
+    all consult this one predicate so they cannot drift apart."""
+    if not has_tools or entry.lane not in FREE_LANES:
+        return None
+    if entry.id in tool_flagged:
+        return "tool_error_rate_excluded"
+    if _selection_quality(entry, task_class, True) < TOOL_FREE_FLOOR:
+        return "free_quality_floor"
+    return None
+
+
+def _scope_burn_key(failure: Any) -> Optional[tuple]:
+    """The request-local scope a classified failure burns (v0.11.0
+    scope breaker), or None. Only pool- and account-shaped failures
+    burn: model-scope failures are one model's problem and request-
+    scope failures are the request's own fault. Transport failures
+    classify model-scope, so they burn nothing."""
+    if failure is None:
+        return None
+    if failure.scope in ("pool", "account"):
+        return (failure.scope, failure.target)
+    return None
+
+
+def _burned_target(entry: ModelEntry, burned: set) -> Optional[str]:
+    """The burn target if this entry sits in a burned scope, else
+    None. Pool scope matches on the entry's pool id; account scope on
+    its provider (classify_failure's account target IS the provider)."""
+    if not burned:
+        return None
+    pool_id = pool_for(entry).id
+    if ("pool", pool_id) in burned:
+        return pool_id
+    if ("account", entry.provider) in burned:
+        return entry.provider
+    return None
+
+
 FAILOVER_STATUSES = {401, 403, 408, 413, 429, 500, 502, 503, 504}
 # v0.10.5 (Job B, owner go 2026-11-27): fallback-depth cap. A turn makes
 # at most this many upstream calls across the free-first pass, the
@@ -565,6 +617,30 @@ PREMIUM_NOT_REQUIRED_REASON = "premium_not_required_congestion"
 # Escalation reason recorded on every turn the paid spillway serves
 # (v0.5.5 free-first / paid-spillway waterfall, owner ruling 2026-11-07).
 SPILLWAY_REASON = "free_exhausted_paid_fallthrough"
+# v0.11.0 quality-first routing (owner directive 2026-11-28: "best free
+# model for the task, next best cheap, then best premium — don't make
+# it unusable trying to just use free models"). This narrows the
+# 2026-11-12 rule "expend ALL free tiers before paid" to "expend all
+# QUALIFIED free tiers before paid" for tool-bearing turns, and bounds
+# the free walk for all turns. Design + measurements:
+# docs/../hidden design note quality-first-routing-design-2026-11-28.
+# A free entry whose selection quality (min(tooling, class)) is below
+# this floor is held out of a tool turn's free pass into a tail behind
+# the paid lane — never removed, still reachable at exhaustion and by
+# pin. 4 is the lowest value that excludes every measured-bad free
+# actor (openrouter/free-router is 3 in every class) while keeping a
+# real free bench in every task class.
+TOOL_FREE_FLOOR = 4
+# After this many failed free-lane attempts in one request, the walk
+# steps up to the paid lane instead of walking the rest of the free
+# bench (stepped-over free entries stay as fallback behind the paid
+# segment). Replay on Nov 25–27 traffic: bound 3 captures nearly all
+# of the cascade-latency benefit at ~$0.030/day.
+FREE_ATTEMPT_LIMIT = 3
+# Escalation reason recorded when the free-attempt limit (not
+# exhaustion) moved the turn to a paid serve — deliberately distinct
+# from SPILLWAY_REASON so the soak can measure the new path.
+STEPUP_REASON = "free_attempt_limit_paid_stepup"
 DEFAULT_MAX_TOKENS = 2048          # spec: max_tokens clamp, 2048 default
 # v0.8.1 (F-09; protocol §7): the 2048 default binds every client that
 # omits max_tokens — and Hermes omits it on every turn. The victims
@@ -1277,6 +1353,21 @@ def create_app(config: Optional[GatewayConfig] = None,
             cost = e.estimate_cost(est_tokens, est_out)
             quality = -_selection_quality(e, task_class, has_tools)
             latency = e.latency_p50_ms or 99_999
+            if has_tools:
+                # v0.11.0 quality-first sort, tool turns only (owner
+                # directive 2026-11-28): lane-bucketed — inside the
+                # FREE bucket quality leads (best free for the task
+                # first), inside the PAID bucket cost leads with
+                # quality breaking ties (best cheap), premium last.
+                # The flag bit stays ahead of both orderings. Non-tool
+                # requests keep the exact legacy keys below.
+                tier = tier_of(e.lane)
+                flag = 1 if e.id in tool_flagged else 0
+                if tier == 0:
+                    return (0, flag, quality, cost, latency)
+                if tier == 1:
+                    return (1, flag, cost, quality, latency)
+                return (2, flag, cost, quality, latency)
             if tool_flagged:
                 return (0 if e.lane in FREE_LANES else 1,
                         1 if e.id in tool_flagged else 0,
@@ -1296,8 +1387,12 @@ def create_app(config: Optional[GatewayConfig] = None,
                 skipped.append({"model": e.id,
                                 "reason": "cooldown_bypassed_only_candidate"})
         if tool_flagged:
+            # Flagged PAID entries keep the v0.10.2 within-tier
+            # demotion annotation. Flagged FREE entries are annotated
+            # by the quality-first partition below instead
+            # (tool_error_rate_excluded — they leave the free pass).
             for e in candidates:
-                if e.id in tool_flagged:
+                if e.id in tool_flagged and e.lane not in FREE_LANES:
                     skipped.append({"model": e.id,
                                     "reason": "tool_error_rate_demoted"})
         # v0.10.11 (owner go 2026-11-28 1:40 AM MT): burst spreading.
@@ -1318,6 +1413,26 @@ def create_app(config: Optional[GatewayConfig] = None,
             for mid in moved:
                 skipped.append({"model": mid,
                                 "reason": "burst_cooldown_deprioritized"})
+        if has_tools:
+            # v0.11.0 quality-first partition: held-out free entries
+            # (sub-floor or telemetry-flagged — see _held_out_reason)
+            # move to a tail BEHIND the paid lane. Not removal: the
+            # tail stays in the list, reachable when every qualified
+            # candidate is exhausted, and pins still force-insert over
+            # it (apply_pin runs after selection). Runs after the
+            # burst spreader so the spreader's within-tier reorder can
+            # never pull a held entry back into the free pass.
+            main: list[ModelEntry] = []
+            tail: list[ModelEntry] = []
+            for e in candidates:
+                reason = _held_out_reason(e, task_class, has_tools,
+                                          tool_flagged)
+                if reason is None:
+                    main.append(e)
+                else:
+                    tail.append(e)
+                    skipped.append({"model": e.id, "reason": reason})
+            candidates = main + tail
         return candidates, skipped
 
     def build_spillway_candidates(
@@ -1420,6 +1535,54 @@ def create_app(config: Optional[GatewayConfig] = None,
                                         "reason": PREMIUM_NOT_REQUIRED_REASON})
                 candidates = [c for c in candidates if c.lane != "premium"]
         return candidates, skipped
+
+    def build_stepup_candidates(
+        *, client: ClientPolicy, level: int, task_class: str,
+        required_quality: int, est_tokens: int, max_tokens: int,
+        has_tools: bool, data_class: str, paid_off_reason: str,
+        exclude_ids: frozenset = frozenset(),
+    ) -> tuple[list[ModelEntry], list[dict[str, str]]]:
+        """Quality-first step-up pass (v0.11.0): paid entries only,
+        through the NORMAL selection gates.
+
+        Engaged by the execution walk after FREE_ATTEMPT_LIMIT failed
+        free attempts — the turn steps up to the best cheap model
+        instead of walking the rest of the free bench. Unlike the
+        spillway this pass relaxes NOTHING: it re-runs build_candidates
+        with the premium lane off and keeps only paid entries, so the
+        sensitive wall applies in full (cleared paid only — for a
+        sensitive turn with no cleared paid entry it returns empty and
+        the free walk + exhaustion spillway proceed exactly as
+        before), the client's lane list applies, and the governor's
+        emergency paid veto applies. The step-up exists to bound
+        latency burn, never to move a security boundary."""
+        candidates, skipped = build_candidates(
+            client=client, level=level, task_class=task_class,
+            required_quality=required_quality, est_tokens=est_tokens,
+            max_tokens=max_tokens, has_tools=has_tools,
+            data_class=data_class, premium_permitted=False,
+            paid_off_reason=paid_off_reason)
+        if not candidates and level == 5 and required_quality >= 5:
+            candidates2, skipped2 = build_candidates(
+                client=client, level=level, task_class=task_class,
+                required_quality=4, est_tokens=est_tokens,
+                max_tokens=max_tokens, has_tools=has_tools,
+                data_class=data_class, premium_permitted=False,
+                paid_off_reason=paid_off_reason)
+            if candidates2:
+                candidates = candidates2
+                skipped = skipped + skipped2 + [
+                    {"model": "-", "reason": "level5_fallback_quality4"}]
+        paid = [c for c in candidates if c.lane == "paid"
+                and c.id not in exclude_ids]
+        # Only paid-lane decisions belong on the route row from this
+        # pass; the free entries' reasons were the first pass's
+        # business (same convention as the spillway pass).
+        paid_skips = [s for s in skipped
+                      if (app.state.registry.get(s["model"]) is not None
+                          and app.state.registry.get(s["model"]).lane == "paid")
+                      or s["model"] == "-"]
+        return paid, paid_skips
 
     def _paid_capable(*, task_class: str, floor: int, est_tokens: int,
                       has_tools: bool, data_class: str,
@@ -1847,9 +2010,22 @@ def create_app(config: Optional[GatewayConfig] = None,
                 paid_off_reason=paid_off_reason)
             if candidates:
                 skipped = skipped2 + [{"model": "-", "reason": "level5_fallback_quality4"}]
+        # v0.11.0 parity with the live path: hold-outs are excluded
+        # from the governor narrowing and sticky never re-inserts one
+        # (shadow predicts; it does not invalidate the binding).
+        _tool_flagged = app.state.toolstats.flagged() if tools else set()
+
+        def _held(c: ModelEntry) -> bool:
+            return _held_out_reason(c, task_class, bool(tools),
+                                    _tool_flagged) is not None
+
         if steering.cheapest_quality4_only and len(candidates) > 1:
             exact = [c for c in candidates
-                     if _selection_quality(c, task_class, bool(tools)) == 4]
+                     if _selection_quality(c, task_class, bool(tools)) == 4
+                     and not _held(c)]
+            if not exact:
+                exact = [c for c in candidates
+                         if _selection_quality(c, task_class, bool(tools)) == 4]
             if exact:
                 candidates = exact
         candidates, pin_blocked = apply_pin(
@@ -1858,7 +2034,7 @@ def create_app(config: Optional[GatewayConfig] = None,
             skipped.append(pin_blocked)
         if sticky_entry:
             match = next((c for c in candidates if c.id == sticky_entry.model_id), None)
-            if match is not None:
+            if match is not None and not _held(match):
                 candidates.remove(match)
                 candidates.insert(0, match)
         # Paid spillway (v0.5.5): shadow must predict what the live
@@ -2091,10 +2267,24 @@ def create_app(config: Optional[GatewayConfig] = None,
                 paid_off_reason=paid_off_reason)
             if candidates:
                 skipped = skipped2 + [{"model": "-", "reason": "level5_fallback_quality4"}]
+        # v0.11.0: this turn's quality-first hold-outs (the shared
+        # predicate selection used). The governor narrowing must not
+        # promote a held-out entry back to the front, and the sticky
+        # step below must not resurrect one.
+        _tool_flagged = app.state.toolstats.flagged() if tools else set()
+
+        def _held(c: ModelEntry) -> bool:
+            return _held_out_reason(c, task_class, bool(tools),
+                                    _tool_flagged) is not None
+
         # Governor: above target, level 4 is held to the cheapest q4.
         if steering.cheapest_quality4_only and len(candidates) > 1:
             exact = [c for c in candidates
-                     if _selection_quality(c, task_class, bool(tools)) == 4]
+                     if _selection_quality(c, task_class, bool(tools)) == 4
+                     and not _held(c)]
+            if not exact:
+                exact = [c for c in candidates
+                         if _selection_quality(c, task_class, bool(tools)) == 4]
             if exact:
                 for c in candidates:
                     if c not in exact:
@@ -2126,7 +2316,18 @@ def create_app(config: Optional[GatewayConfig] = None,
         sticky_used = False
         if sticky_entry and not new_higher_level:
             match = next((c for c in candidates if c.id == sticky_entry.model_id), None)
-            if match is not None:
+            if match is not None and _held(match):
+                # v0.11.0: sticky can no longer resurrect a held-out
+                # entry — the hole that defeated the v0.10.2 demotion
+                # (79% of the flagged free-router's agent serves
+                # arrived via sticky re-insertion at position 0). The
+                # entry stays in the tail, reachable at exhaustion;
+                # the binding is invalidated so the next turn selects
+                # fresh instead of re-offering it.
+                skipped.append({"model": match.id,
+                                "reason": "sticky_held_out_quality_first"})
+                app.state.sticky.invalidate(conv_key)
+            elif match is not None:
                 candidates.remove(match)
                 candidates.insert(0, match)
                 sticky_used = True
@@ -2207,6 +2408,21 @@ def create_app(config: Optional[GatewayConfig] = None,
                 data_class=data_class, paid_off_reason=paid_off_reason,
                 exclude_ids=exclude_ids, premium_permitted=premium_permitted)
 
+        # v0.11.0 quality-first step-up: same auto-path gate as the
+        # spillway (alias-based auto-selection only — pins and
+        # explicit premium never step up), but the pass itself relaxes
+        # nothing (see build_stepup_candidates). The execution walks
+        # consult it after FREE_ATTEMPT_LIMIT failed free attempts.
+        def stepup_builder(exclude_ids: frozenset):
+            if not spillway_allowed:
+                return [], []
+            return build_stepup_candidates(
+                client=client, level=level, task_class=task_class,
+                required_quality=required_quality, est_tokens=est_tokens,
+                max_tokens=max_tokens, has_tools=bool(tools),
+                data_class=data_class, paid_off_reason=paid_off_reason,
+                exclude_ids=exclude_ids)
+
         spillway_reason: Optional[str] = None
         if not candidates:
             spill_candidates, spill_skipped = spillway_builder(frozenset())
@@ -2278,7 +2494,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                 json_mode=json_mode, skipped=skipped,
                 call_upstream=call_upstream, upstream_body=upstream_body,
                 t_start=t_start, spillway_reason=spillway_reason,
-                spillway_builder=spillway_builder)
+                spillway_builder=spillway_builder,
+                stepup_builder=stepup_builder)
         return await _json_response(
             app=app, body=body, candidates=candidates, record=record,
             client=client, conv_key=conv_key, level=level,
@@ -2286,7 +2503,8 @@ def create_app(config: Optional[GatewayConfig] = None,
             json_mode=json_mode, skipped=skipped,
             call_upstream=call_upstream, upstream_body=upstream_body,
             t_start=t_start, spillway_reason=spillway_reason,
-            spillway_builder=spillway_builder)
+            spillway_builder=spillway_builder,
+            stepup_builder=stepup_builder)
 
     return app
 
@@ -2420,7 +2638,8 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                          call_upstream: Any, upstream_body: Any,
                          t_start: float,
                          spillway_reason: Optional[str] = None,
-                         spillway_builder: Any = None) -> Any:
+                         spillway_builder: Any = None,
+                         stepup_builder: Any = None) -> Any:
     telemetry: Telemetry = app.state.telemetry
     escalated = False
     last_failures: list[str] = []
@@ -2433,6 +2652,61 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
     # first-pass candidate failed upstream (v0.5.5).
     spillway_engaged = spillway_reason is not None
     budget = _DepthBudget(app.state.cfg.max_upstream_attempts)
+    # v0.11.0 quality-first walk state: failed free-lane attempts (the
+    # step-up bound), request-local scope burns (the scope breaker),
+    # the burned-but-untried last-resort list, and the step-up marker.
+    free_failures = 0
+    burned: set = set()
+    burned_fallback: list[ModelEntry] = []
+    stepup_done = False
+    stepup_reason: Optional[str] = None
+
+    def _advance(pos: int) -> int:
+        """Move past a failed attempt, stepping over candidates in
+        burned scopes (annotated; collected as the last-resort
+        fallback). Runs ONLY on failure-advance paths — the same-model
+        validation retry continues without advancing, so its target
+        can never be stepped over."""
+        pos += 1
+        while pos < len(candidates):
+            e = candidates[pos]
+            if e.id in attempted:
+                pos += 1
+                continue
+            target = _burned_target(e, burned)
+            if target is None:
+                break
+            skipped.append({"model": e.id,
+                            "reason": f"scope_burned:{target}"})
+            if e not in burned_fallback:
+                burned_fallback.append(e)
+            pos += 1
+        return pos
+
+    def _next_idx(pos: int) -> int:
+        """Advance after a failed attempt, applying the quality-first
+        step-up first when the free-attempt bound is reached: the
+        paid segment (already in the list, or built by the step-up
+        pass) is spliced ahead of the remaining free candidates,
+        which stay as fallback behind it — a reorder, not a leap."""
+        nonlocal stepup_done, stepup_reason
+        if not stepup_done and stepup_builder is not None \
+                and free_failures >= FREE_ATTEMPT_LIMIT:
+            stepup_done = True
+            rest = [c for c in candidates[pos + 1:]
+                    if c.id not in attempted]
+            paid_seg = [c for c in rest if c.lane == "paid"]
+            others = [c for c in rest if c.lane != "paid"]
+            if not paid_seg:
+                extra, extra_skipped = stepup_builder(
+                    frozenset(attempted))
+                skipped.extend(extra_skipped)
+                paid_seg = list(extra)
+            if paid_seg:
+                candidates[pos + 1:] = paid_seg + others
+                stepup_reason = STEPUP_REASON
+                retried_same.clear()
+        return _advance(pos)
     # v0.10.11: attempt-time burst reorder is off for an explicit pin
     # (the caller asked for that model first).
     spread_ok = not getattr(record, "spread_pinned", False)
@@ -2465,6 +2739,21 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                     continue
                 _keep_premium_skips(skipped, extra_skipped)
             if not early:
+                # v0.11.0 scope breaker, last resort: burned-but-
+                # untried candidates return AFTER the spillway — the
+                # burn never kills a turn by itself.
+                restorable = [e for e in burned_fallback
+                              if e.id not in attempted]
+                burned_fallback = []
+                if restorable:
+                    skipped.append({
+                        "model": restorable[0].id,
+                        "reason": "scope_burn_bypassed_only_candidate"})
+                    candidates = restorable
+                    idx = 0
+                    retried_same = set()
+                    budget_override = None
+                    continue
                 break
         if spread_ok and idx not in retried_same:
             moved_back = app.state.spreader.promote_uncooled(
@@ -2494,7 +2783,11 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                             outcome="failed", transport=True)
             if record.sticky:
                 app.state.sticky.invalidate(conv_key)
-            idx += 1
+            # Transport failures classify model-scope: they count
+            # toward the step-up bound but burn no scope (v0.11.0).
+            if entry.lane in FREE_LANES:
+                free_failures += 1
+            idx = _next_idx(idx)
             continue
         record.latency_upstream_ms += (time.perf_counter() - t_u0) * 1000
         if resp.status_code in FAILOVER_STATUSES or resp.status_code >= 400:
@@ -2503,11 +2796,20 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
             _record_attempt(app, record, client, entry,
                             outcome="failed", status=resp.status_code,
                             body_text=resp.text, headers=resp.headers)
+            # v0.11.0 scope breaker: a pool/account-shaped failure
+            # burns its scope for the rest of this request.
+            _burn_key = _scope_burn_key(classify_failure(
+                entry=entry, status=resp.status_code,
+                body_text=resp.text, headers=resp.headers))
+            if _burn_key:
+                burned.add(_burn_key)
+            if entry.lane in FREE_LANES:
+                free_failures += 1
             if resp.status_code in DEAD_LANE_STATUSES:
                 note_lane_dead(app, entry, f"upstream_{resp.status_code}")
             if record.sticky:
                 app.state.sticky.invalidate(conv_key)
-            idx += 1
+            idx = _next_idx(idx)
             continue
         try:
             data = resp.json()
@@ -2515,7 +2817,9 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
             skipped.append({"model": entry.id, "reason": "upstream_bad_json"})
             _record_attempt(app, record, client, entry,
                             outcome="failed", status=resp.status_code)
-            idx += 1
+            if entry.lane in FREE_LANES:
+                free_failures += 1
+            idx = _next_idx(idx)
             continue
 
         # v0.8.2: budget-truncated mid-tool-call (F-09 ledger gap).
@@ -2593,11 +2897,19 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
         # A spillway serve is recorded as an escalation with its
         # distinct reason even though the local validation machine
         # never fired; validation-escalation failures from the same
-        # turn stay in front of it when both somehow apply.
-        record.escalated = escalated or spillway_reason is not None
+        # turn stay in front of it when both somehow apply. A paid
+        # serve reached via the v0.11.0 free-attempt step-up records
+        # its own distinct reason the same way (a stepped-over free
+        # serve does not — the step-up never fired for it).
+        stepup_served = stepup_reason is not None and entry.lane == "paid"
+        record.escalated = escalated or spillway_reason is not None \
+            or stepup_served
         reasons = list(last_failures) if escalated else []
         if spillway_reason and spillway_reason not in reasons:
             reasons.append(spillway_reason)
+        if stepup_served and stepup_reason not in reasons:
+            reasons.append(stepup_reason)
+            record.signals.append(f"paid_stepup:{entry.id}")
         record.escalation_reasons = reasons
         record.input_tokens, record.output_tokens = in_tok, out_tok
         record.cached_tokens, record.cost_usd = cached, cost
@@ -2629,10 +2941,13 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
 
     record.status = 429
     record.upstream_failure = True
-    record.escalated = escalated or spillway_reason is not None
+    record.escalated = escalated or spillway_reason is not None \
+        or stepup_reason is not None
     reasons = list(last_failures) if escalated else []
     if spillway_reason and spillway_reason not in reasons:
         reasons.append(spillway_reason)
+    if stepup_reason and stepup_reason not in reasons:
+        reasons.append(stepup_reason)
     record.escalation_reasons = reasons
     telemetry.write(record)
     return _err(429, "all candidate models are rate-limited or failing",
@@ -2654,7 +2969,8 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                            call_upstream: Any, upstream_body: Any,
                            t_start: float,
                            spillway_reason: Optional[str] = None,
-                           spillway_builder: Any = None) -> Any:
+                           spillway_builder: Any = None,
+                           stepup_builder: Any = None) -> Any:
     telemetry: Telemetry = app.state.telemetry
     first = candidates[0]
     headers = _route_headers(first, level, task_class,
@@ -2692,6 +3008,56 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
         budget = _DepthBudget(app.state.cfg.max_upstream_attempts)
         idx = 0
         finalized = False
+        # v0.11.0 quality-first walk state — mirrors _json_response.
+        free_failures = 0
+        burned: set = set()
+        burned_fallback: list[ModelEntry] = []
+        stepup_done = False
+        stepup_reason: Optional[str] = None
+
+        def _advance(pos: int) -> int:
+            pos += 1
+            while pos < len(candidates):
+                e = candidates[pos]
+                if e.id in attempted:
+                    pos += 1
+                    continue
+                target = _burned_target(e, burned)
+                if target is None:
+                    break
+                skipped.append({"model": e.id,
+                                "reason": f"scope_burned:{target}"})
+                if e not in burned_fallback:
+                    burned_fallback.append(e)
+                pos += 1
+            return pos
+
+        def _next_idx(pos: int) -> int:
+            nonlocal stepup_done, stepup_reason
+            if not stepup_done and stepup_builder is not None \
+                    and free_failures >= FREE_ATTEMPT_LIMIT:
+                stepup_done = True
+                rest = [c for c in candidates[pos + 1:]
+                        if c.id not in attempted]
+                paid_seg = [c for c in rest if c.lane == "paid"]
+                others = [c for c in rest if c.lane != "paid"]
+                if not paid_seg:
+                    extra, extra_skipped = stepup_builder(
+                        frozenset(attempted))
+                    skipped.extend(extra_skipped)
+                    paid_seg = list(extra)
+                if paid_seg:
+                    candidates[pos + 1:] = paid_seg + others
+                    stepup_reason = STEPUP_REASON
+            return _advance(pos)
+
+        def _escalated_for(e: ModelEntry) -> bool:
+            su = stepup_reason is not None and e.lane == "paid"
+            if su and STEPUP_REASON not in record.escalation_reasons:
+                record.escalation_reasons = [
+                    *record.escalation_reasons, STEPUP_REASON]
+                record.signals.append(f"paid_stepup:{e.id}")
+            return escalated or spillway_reason is not None or su
         while True:
             _release_held()
             if budget.exhausted():
@@ -2729,6 +3095,19 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         continue
                     _keep_premium_skips(skipped, extra_skipped)
                 if not early:
+                    # v0.11.0 scope breaker last resort (mirrors the
+                    # JSON path): burned-but-untried candidates return
+                    # after the spillway.
+                    restorable = [e for e in burned_fallback
+                                  if e.id not in attempted]
+                    burned_fallback = []
+                    if restorable:
+                        skipped.append({
+                            "model": restorable[0].id,
+                            "reason": "scope_burn_bypassed_only_candidate"})
+                        candidates = restorable
+                        idx = 0
+                        continue
                     break
             if spread_ok:
                 moved_back = app.state.spreader.promote_uncooled(
@@ -2769,10 +3148,19 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                             outcome="failed", status=resp.status_code,
                             body_text=raw.decode("utf-8", "replace"),
                             headers=resp.headers)
+                        # v0.11.0 scope breaker (mirrors JSON path).
+                        _burn_key = _scope_burn_key(classify_failure(
+                            entry=entry, status=resp.status_code,
+                            body_text=raw.decode("utf-8", "replace"),
+                            headers=resp.headers))
+                        if _burn_key:
+                            burned.add(_burn_key)
+                        if entry.lane in FREE_LANES:
+                            free_failures += 1
                         if resp.status_code in DEAD_LANE_STATUSES:
                             note_lane_dead(app, entry,
                                            f"upstream_{resp.status_code}")
-                        idx += 1
+                        idx = _next_idx(idx)
                         continue
                     app.state.spreader.note_ok(
                         entry.id, app.state.spreader.inflight.get(entry.id, 0))
@@ -2876,7 +3264,12 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         _record_attempt(app, record, client, entry,
                                         outcome="failed", status=None,
                                         body_text=stream_error)
-                        idx += 1
+                        # In-stream errors carry no status to classify
+                        # a scope from: counts toward the bound, burns
+                        # nothing (v0.11.0).
+                        if entry.lane in FREE_LANES:
+                            free_failures += 1
+                        idx = _next_idx(idx)
                         continue
                     for held in pre_content:
                         yield held
@@ -2942,7 +3335,7 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         cost = entry.estimate_cost(in_tok, out_tok, cached)
                         _finalize_stream(app, record, entry, client, conv_key,
                                          level, task_class, in_tok, out_tok, cost,
-                                         escalated or spillway_reason is not None,
+                                         _escalated_for(entry),
                                          truncated_tool_call=truncated_tc,
                                          cached_tokens=cached,
                                          usage=usage_data)
@@ -2964,7 +3357,7 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     cost = entry.estimate_cost(in_tok, out_tok, cached)
                     _finalize_stream(app, record, entry, client, conv_key,
                                      level, task_class, in_tok, out_tok, cost,
-                                     escalated or spillway_reason is not None,
+                                     _escalated_for(entry),
                                      cached_tokens=cached,
                                      usage=usage_data)
                     finalized = True
@@ -3017,7 +3410,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     finalized = True
                     return
                 skipped.append({"model": entry.id, "reason": "upstream_unreachable"})
-                idx += 1
+                if entry.lane in FREE_LANES:
+                    free_failures += 1
+                idx = _next_idx(idx)
                 continue
         if not finalized:
             record.status = 429
@@ -3026,6 +3421,11 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                 # The spillway was attempted and its candidates failed
                 # upstream too — the row still records the escalation.
                 record.escalated = True
+            if stepup_reason is not None:
+                record.escalated = True
+                if STEPUP_REASON not in record.escalation_reasons:
+                    record.escalation_reasons = [
+                        *record.escalation_reasons, STEPUP_REASON]
             telemetry.write(record)
             yield ("data: " + json.dumps({
                 "error": {"message": "all candidate models are rate-limited or failing",

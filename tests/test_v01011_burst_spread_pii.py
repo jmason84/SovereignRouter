@@ -276,7 +276,7 @@ def _ok(model, body, n):
 
 
 def test_version():
-    assert gateway.VERSION == "0.10.11"
+    assert gateway.VERSION == "0.11.0"  # v0.11.0 quality-first routing builds on the v0.10.11 burst-spread/PII release
 
 
 @pytest.mark.parametrize("stream", [False, True])

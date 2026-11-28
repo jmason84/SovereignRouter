@@ -60,6 +60,12 @@ def test_sticky_switches_when_model_rate_limited(tmp_path):
     # tool-bearing loop it now clears the quality floor its hand
     # ratings failed and wins on price — the premise needs the
     # gpt-oss route first, so it joins the disable list below.
+    # v0.11.0 (quality-first): the tool-turn free bucket is quality-led,
+    # so the qualified free leader — Groq's route to the same weights —
+    # now serves first instead of DeepInfra's cheaper one. The FAIL
+    # marker still keys on the shared upstream string
+    # "openai/gpt-oss-120b", so the switch mechanic under test is
+    # unchanged.
     from fastapi.testclient import TestClient
     app = build_app(tmp_path, registry_path=registry_variant(
         tmp_path, disable=("openrouter/north-mini-code-free",
@@ -73,7 +79,7 @@ def test_sticky_switches_when_model_rate_limited(tmp_path):
                           "tools": TOOLS},
                     headers=auth("hermes"))
     first = r.headers["X-Sovereign-Model"]
-    assert first == "deepinfra/gpt-oss-120b"
+    assert first == "groq/gpt-oss-120b"
     # next turn: the sticky model starts returning 429 (marker rides in
     # the tool result, as a real provider failure would surface mid-loop)
     msgs = _loop_messages(1, extra_tool_text="FAIL::openai/gpt-oss-120b")

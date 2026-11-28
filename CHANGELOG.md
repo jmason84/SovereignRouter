@@ -9,6 +9,52 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## [Unreleased]
 
+### Changed — v0.10.11 burst spreading + PII detectors ON by default (2026-11-28; gateway VERSION 0.10.11)
+
+Owner go 2026-11-28 1:40 AM MT: "fix the burst failures by spreading requests across models, then retest up to 80" and "Turn the SSN and card detectors on by default". Job ROUTER-STRESS-20261128.
+
+- **Burst spreading (`src/spread.py`, new).** Under a burst, every turn used to walk the identical cost order. The top models 429'd together and the v0.10.5 6-attempt cap ran out. Against the stress mock (300-1500 ms, 3 in-flight per model) the v0.10.10 branch failed 33-45% of crm turns at 40-80 concurrent; v0.10.3 had 0% but averaged 5.1 failed upstream calls per turn. The gateway now keeps per-process load hints:
+  - **In-flight count per model.**
+  - **Learned concurrency ceiling.** A 429/503 that arrives while other calls are open on the model sets its ceiling to that number. The model is "saturated" while in-flight is at or above the ceiling. The ceiling grows by one after 10 s without a new 429 and is forgotten 120 s after the last one.
+  - **Short cooldown.** A 429/503 with nothing else open is a rate limit: 3 s, Retry-After honoured, capped at 30 s.
+- **How selection uses the hints.** Reordering happens only inside a contiguous run of one tier (free / paid / premium, plus the v0.10.2 tool-flag bit):
+  - Saturated entries move behind unsaturated ones, and cooled entries go to the back of the run.
+  - Contended equal-rank bands (same quality, cost within 50%) are ordered by in-flight count, with a seedable RNG (`SOVEREIGN_SPREAD_SEED`) breaking ties.
+  - With no load the order is exactly the old one.
+  - At attempt time, a candidate that became saturated or cooled after selection swaps with a later sibling in the same tier. This spends no attempt budget, and pins are exempt.
+  - Nothing is removed, so a cooldown can never turn a servable turn into a 429. Free-first, the sensitivity wall, no-premium-on-congestion, pins and sticky reuse are unchanged.
+  - The depth cap already counts distinct models (the spillway excludes attempted ids); it is unchanged.
+  - Knobs: `SOVEREIGN_SPREAD=0` (off), `SOVEREIGN_SPREAD_COOLDOWN_S`, `SOVEREIGN_SPREAD_MAX_COOLDOWN_S`, `SOVEREIGN_SPREAD_BAND_REL`, `SOVEREIGN_SPREAD_CAP_TTL_S`, `SOVEREIGN_SPREAD_CAP_GROW_S`.
+  - New route-row annotations: skip reason `burst_cooldown_deprioritized` and signal `burst_cooldown_reordered:<id>`.
+- **Load results with the same mock** (crm, 3 requests per worker, 3 runs at 60/80): 0-1.1% errors at 60 and 0-0.8% at 80. Hermes key: 0-1.3% at 80. Failed upstream calls per turn at 80 dropped to 0.9-2.2, against 5.1-5.5 on v0.10.3. No premium serves. Full tables are in `docs/STRESS-TEST-2026-11-28.md`.
+- **PII detectors ON by default.** `SOVEREIGN_PII_DETECTORS` now defaults to on; `=0` restores v0.10.10 log-only. The config is read at construction time.
+- **False-positive guards.** A match may not touch a word character, `.`, `/`, `+` or `-`. Cards must be one contiguous run or a standard grouping with one consistent separator (4-4-4-4[-3], Amex 4-6-5), and may not sit inside a longer grouped number. Single repeated-digit masks are ignored. Five false positives the v0.10.10 regexes flagged are now clean: `AB123-45-6789`, a 20-digit grouped tracking number, `id=x4111…`, a decimal `0.4111…`, and a card-like number in a URL path. Known residual: a Luhn-valid 16-digit order number with a Visa prefix is still flagged.
+- `tests/test_v01011_burst_spread_pii.py`: 76 tests, including a deterministic 80-turn burst simulation (herd at least 50 failures, spread 0). Full suite: 1167 passed.
+
+### Added — v0.10.10 PII detectors, log-only by default (2026-11-28; gateway VERSION 0.10.10) — OWNER POLICY GATE
+
+Job ROUTER-STRESS-20261128. The stress matrix confirmed OPERATIONS-REVIEW-2026-11-11 item 8 ("Sensitivity scan has no SSN / payment-card detectors — owner policy decision") on the live v0.10.3 gateway and the v0.10.8 branch: a fake SSN plus a test card number classified `internal` and was first-routed to a **public-only-free** lane (`cloudflare/gpt-oss-120b` in the local stack).
+
+- `sensitivity.scan_pii_messages`: `pii_ssn` (hyphenated NNN-NN-NNNN, SSA never-issued blocks excluded) and `pii_payment_card` (13–19 digits, Luhn-valid AND a Visa/Mastercard/Amex/Discover prefix). Names only are ever logged.
+- **Default OFF (log-only):** routing is unchanged; the route row gains a `pii_log_only:<names>` signal so the false-positive rate on real Hermes/OpenClaw/n8n traffic can be measured first.
+- **`SOVEREIGN_PII_DETECTORS=1`:** a match promotes the turn to `data_class=sensitive` (public lanes refused, pins included). Trade-off: those turns leave the free public lanes and may use the paid spillway. Turning it on is Jordan's decision.
+- Tests: `tests/test_v01010_pii_detectors.py` (26, incl. 16 negative shapes: phone, order IDs, dates, IPs, SHAs, UUIDs, never-issued SSN blocks, Luhn-invalid cards). Scan cost ≈0.15 s per 2.6 MB of digit-heavy text. Full suite 1091 passed (on top of v0.10.9).
+
+### Fixed — v0.10.9 stress-test ingress hardening (2026-11-28; gateway VERSION 0.10.9)
+
+- Full stress-test report (live 0.10.3 vs branch vs fix matrices, Hermes/OpenClaw runs, live load ramp 1-40, provider-down scenarios, open owner decisions): `docs/STRESS-TEST-2026-11-28.md`.
+
+Job ROUTER-STRESS-20261128 (Jordan: "Test, retest, and keep testing until solid … Try to break it and fix it" / "Stress test it"). Every item below was reproduced against the LIVE v0.10.3 gateway (fingerprint-matched to commit 1133f38) and against the v0.10.8 branch in a local stack; full results in `docs/STRESS-TEST-2026-11-28.md`. Not deployed.
+
+- **500s on malformed bodies are now 400s.** A non-object `messages` item (`["hi"]`, `[null]`) raised AttributeError; a non-numeric `max_tokens` raised ValueError; a lone UTF-16 surrogate (`"\ud800"`, legal JSON) raised UnicodeEncodeError in the sticky hash and would have crashed every upstream call. `_normalize_chat_body` (both `/v1/chat/completions` and `/v1/shadow`) now validates message objects/roles/content types, `max_tokens`/`max_completion_tokens` (positive integers), and scrubs lone surrogates to U+FFFD. Text parts whose `text` is not a string are ignored instead of crashing the text join.
+- **Negative `max_tokens` no longer routes to PAID.** `max_tokens: -5` produced a negative cost estimate, so a paid model (live: `mistral/mistral-medium`) looked cheaper than every free one. Now a 400.
+- **Wrongly-typed params no longer walk the fleet onto paid/premium.** `temperature: "hot"` 400'd at every upstream until the premium last resort (whose temperature guard strips the field) served it: live, the **crm client (premium_allowed=false) was served by premium/gpt-5.5** after ~14 s. `response_format: "json"` ended on a paid Claude; `content: 12345`, `content: [1, null]` and bad `tools` ended in a misleading 429 after 11–23 s. Now 400 at ingress with no upstream call: `temperature`/`top_p`/`presence_penalty`/`frequency_penalty` must be numbers, `tools` a list of `{function: {name}}` objects, `response_format` an object, `content` a string, a list of part objects, or null (null not allowed for user/system/developer), and `role` one of system/developer/user/assistant/tool/function.
+- **Unknown `reasoning_effort` values are dropped, not forwarded.** `"bogus"` 400'd at the free upstreams and was served by paid `mistral/ministral-8b`. Known values (none/minimal/low/medium/high/xhigh/max) are lower-cased and kept; anything else is removed so the provider default applies.
+- **`stream: "false"` (a string) no longer means streaming on.** Strings are read as `"true"`/other; non-bool values are coerced.
+- **Streaming: an in-stream error before any content now fails over.** Live (OpenClaw JSON-only prompt, `groq/gpt-oss-120b`): Groq sends `tool_use_failed` as a `data: {"error": …}` event after a role-only chunk. The role chunk "committed" the stream (the code committed at the first non-tool chunk, not the first *content* chunk as the spec says), so OpenClaw got "LLM request rejected: Tool call validation failed" instead of the next model's answer. Pre-content chunks are now held until the first content/tool chunk; an error event before that is a failed attempt (`upstream_stream_error`, signal `stream_error_before_commit:<model>`) and the turn fails over. After content has been sent, behaviour is unchanged (no second model spliced into one stream).
+- **Diagnostics: `sensitive_match_shapes` on route rows.** Each assignment-style credential hit records `<role>:<noun>=<shape>`, where the shape is the value's first 12 characters reduced to character classes with run lengths (`agent:main:main` → `a5:a4:a~`). Never the value. Reason: on live v0.10.3, which already carries the v0.10.4 session-key exclusion, **227 of 243 OpenClaw turns in the last 24 h were still flagged `credential_assignment`**, which restricts OpenClaw to `groq` private-free. OpenClaw's workspace prompt files, skills and memory files do not trip the detector (checked on VM102 with shapes only), so the trigger is in runtime-injected text. One day of route rows with this field will name it.
+- Tests: `tests/test_v0109_stress_hardening.py` (63; 47 fail on the v0.10.8 base, the stream and shape tests fail before their fixes). Full suite 1065 passed. `tests/conftest.py`'s fake upstream ignores non-string text parts.
+
 ### Added — v0.10.8 OrcaRouter + Kilo keys, models switched off (2026-11-27; registry/config only, gateway VERSION stays 0.10.7)
 
 Job ROUTER-KEYS-20261127. Jordan's go 2026-11-27 23:39 MST: "store both keys in the vault and VM103, add the models switched off, turn on OrcaRouter zero data retention, Kilo non-sensitive only".

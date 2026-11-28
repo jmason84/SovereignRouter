@@ -663,7 +663,7 @@ PHASE2_ENTRIES = {
     "mistral/mistral-small": ("paid", True, 262144, (0.15, 0.60)),
     "mistral/ministral-8b": ("paid", True, 262144, (0.15, 0.15)),
     "mistral/mistral-medium": ("paid", True, 262144, (1.50, 7.50)),
-    "groq/qwen3.6-27b": ("private-free", True, 131072, (0.60, 3.00)),
+    "groq/qwen3.6-27b": ("private-free", True, 92000, (0.60, 3.00)),  # 2026-11-28: context corrected 131072 -> 92000 (gateway-estimate space) by the Groq cap bisect — Groq's window is 131,072 in Qwen tokens, which the o200k-based estimator over-admits (context_source groq-cap-probe:2026-11-28)
     "zai/glm-4.6": ("paid", True, 204800, (0.60, 2.20)),
     "zai/glm-5.3-flash": ("paid", True, 1048576, (0.15, 0.50)),
     "meta/muse-spark-1.2": ("premium", False, 1048576, (1.25, 4.25)),  # v0.10.3: disabled (402 billing_not_configured)

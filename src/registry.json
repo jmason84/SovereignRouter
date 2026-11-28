@@ -77,7 +77,7 @@
     },
     {
       "cached_input_usd_per_million": 0.0,
-      "context_tokens": 131072,
+      "context_tokens": 92000,
       "id": "groq/qwen3.8-27b",
       "input_usd_per_million": 0.8,
       "lane": "private-free",
@@ -109,7 +109,8 @@
       "price_confidence": "verified",
       "price_verified_at": "2026-11-09",
       "tooling_source": "tooling-battery:2026-11-19",
-      "long_context_source": "long-context-battery:2026-11-27"
+      "long_context_source": "long-context-battery:2026-11-27",
+      "context_source": "groq-cap-probe:2026-11-28"
     },
     {
       "cached_input_usd_per_million": 0.0,
@@ -2477,7 +2478,7 @@
     },
     {
       "cached_input_usd_per_million": 0.3,
-      "context_tokens": 131072,
+      "context_tokens": 92000,
       "id": "groq/qwen3.6-27b",
       "input_usd_per_million": 0.6,
       "lane": "private-free",
@@ -2510,7 +2511,8 @@
       "price_confidence": "verified",
       "price_verified_at": "2026-11-12",
       "tooling_source": "tooling-battery:2026-11-19",
-      "long_context_source": "long-context-battery:2026-11-27"
+      "long_context_source": "long-context-battery:2026-11-27",
+      "context_source": "groq-cap-probe:2026-11-28"
     },
     {
       "base_url": "https://api.z.ai/api/paas/v4",

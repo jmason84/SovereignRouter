@@ -257,3 +257,104 @@ def scan_messages(messages: list[dict]) -> ScanResult:
                     shapes.append(f"{msg.get('role')}:{sh}")
     return ScanResult(sensitive=bool(detectors), detectors=sorted(detectors),
                       match_shapes=shapes)
+
+
+# ----------------------------------------------------------------------
+# PII detectors (v0.10.10, ROUTER-STRESS-20261128) — OWNER POLICY GATE.
+# The 2026-11-28 stress matrix confirmed the gap noted in
+# OPERATIONS-REVIEW-2026-11-11 item 8: a US SSN or a payment-card number
+# is not a credential, so the scan above leaves it ``internal`` and it
+# can be first-routed to a public-only-free lane. Two tight detectors:
+#   * pii_ssn: hyphenated NNN-NN-NNNN only (bare 9-digit runs are too
+#     common in IDs), with the SSA's never-issued blocks excluded
+#     (area 000/666/9xx, group 00, serial 0000);
+#   * pii_payment_card: 13-19 digits (optional single space/hyphen
+#     separators) that pass the Luhn checksum AND carry a major-network
+#     prefix (Visa 4, Mastercard 51-55/2221-2720, Amex 34/37,
+#     Discover 6011/65) — order IDs and phone numbers fail one or both.
+# Routing effect is decided by the gateway flag SOVEREIGN_PII_DETECTORS.
+# v0.10.10 shipped it default-off (log-only); v0.10.11 turns it ON by
+# default on the owner's go (2026-11-28 1:40 AM MT) — a hit makes the
+# turn ``sensitive`` (public lanes refused). SOVEREIGN_PII_DETECTORS=0
+# restores the log-only behaviour.
+# ----------------------------------------------------------------------
+# v0.10.11 (owner go 2026-11-28 1:40 AM MT: detectors ON by default):
+# boundaries tightened against false positives. A match may not touch a
+# word character, hyphen, dot, slash or plus on either side, so part
+# numbers (SKU-123-45-6789), decimals, paths, URLs, phone numbers with a
+# country code and digit runs glued to letters are not PII hits. Card
+# numbers must be one contiguous run, or the real-world groupings with
+# ONE consistent separator (4-4-4-4, 4-4-4-4-3, Amex 4-6-5); a 16-digit
+# number made of a phone number plus an extension no longer passes.
+_EDGE_L = r"(?<![\w.+/-])"
+_EDGE_R = r"(?![\w+/-]|\.\w)"
+_SSN_RE = re.compile(_EDGE_L + r"(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}" + _EDGE_R)
+_CARD_RE = re.compile(
+    # cards additionally refuse a neighbouring "<sep><digit>": a 16-digit
+    # window inside a longer grouped number (USPS/FedEx tracking, bank
+    # references) is not a card.
+    _EDGE_L + r"(?<!\d[ -])(?:"
+    r"\d{13,19}"
+    r"|\d{4}(?P<s1>[ -])\d{4}(?P=s1)\d{4}(?P=s1)\d{4}(?:(?P=s1)\d{3})?"
+    r"|\d{4}(?P<s2>[ -])\d{6}(?P=s2)\d{5}"
+    r")" + r"(?![\w+/-]|\.\w|[ -]\d)")
+
+
+def _luhn_ok(digits: str) -> bool:
+    total, alt = 0, False
+    for ch in reversed(digits):
+        d = ord(ch) - 48
+        if alt:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+        alt = not alt
+    return total % 10 == 0
+
+
+def _card_prefix_ok(d: str) -> bool:
+    n = len(d)
+    if d[0] == "4" and n in (13, 16, 19):
+        return True
+    if n == 16 and (51 <= int(d[:2]) <= 55 or 2221 <= int(d[:4]) <= 2720):
+        return True
+    if n == 15 and d[:2] in ("34", "37"):
+        return True
+    if n in (16, 19) and (d.startswith("6011") or d.startswith("65")):
+        return True
+    return False
+
+
+def scan_pii_text(text: str) -> list[str]:
+    """PII detector names found in one text blob (names only)."""
+    if not text or not any(c.isdigit() for c in text):
+        return []
+    hits: list[str] = []
+    if _SSN_RE.search(text):
+        hits.append("pii_ssn")
+    for m in _CARD_RE.finditer(text):
+        digits = re.sub(r"[ -]", "", m.group(0))
+        if len(set(digits)) == 1:
+            # one repeated digit (padding / masks): not a card.
+            continue
+        if _card_prefix_ok(digits) and _luhn_ok(digits):
+            hits.append("pii_payment_card")
+            break
+    return hits
+
+
+def scan_pii_messages(messages: list[dict]) -> list[str]:
+    """PII detector names across every text part of a messages list."""
+    found: set[str] = set()
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            found.update(scan_pii_text(content))
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    found.update(scan_pii_text(part["text"]))
+    return sorted(found)

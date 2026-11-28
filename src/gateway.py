@@ -105,7 +105,8 @@ from pools import (DemotionTracker, classify_failure,
 from quota import AttemptEvent, QuotaStore, UsageEvent
 from registry import FREE_LANES, ModelEntry, Registry, load_registry
 import tiering
-from sensitivity import scan_messages
+from sensitivity import ScanResult, scan_messages, scan_pii_messages
+from spread import LoadSpreader, tier_of
 from sticky import (StickyStore, TOOL_ERROR_BREAK_AFTER,
                     conversation_key)
 from telemetry import RouteRecord, Telemetry
@@ -113,7 +114,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.10.7"
+VERSION = "0.10.11"
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
 # a client sends is dropped so provider-specific junk cannot leak across
@@ -653,6 +654,13 @@ class GatewayConfig:
     # Sensitivity scan: Phase 0 log-only trial is available via this flag;
     # default False = matches change routing (post-Phase-0 behaviour).
     sensitivity_log_only: bool = os.environ.get("SOVEREIGN_SENSITIVITY_LOG_ONLY") == "1"
+    # v0.10.10 PII detectors (SSN, payment card). v0.10.11: default ON
+    # (owner go 2026-11-28 1:40 AM MT) — a match makes the turn
+    # data_class=sensitive (public lanes refused). "0" = the v0.10.10
+    # log-only mode (``pii_log_only:<names>`` route signal, no routing
+    # change). See sensitivity.py.
+    pii_detectors: bool = field(default_factory=lambda: os.environ.get(
+        "SOVEREIGN_PII_DETECTORS", "1").strip() != "0")
     emergency_enabled: bool = os.environ.get("SOVEREIGN_EMERGENCY_SWITCH") == "1"
     emergency_daily_usd: float = float(os.environ.get("SOVEREIGN_EMERGENCY_DAILY_USD", "25"))
     # v0.5.7 (owner ruling 2026-11-09): warn-only emergency — alert at
@@ -720,13 +728,115 @@ def _err(status: int, message: str, code: str,
     return JSONResponse(payload, status_code=status, headers=headers or {})
 
 
+_VALID_ROLES = frozenset({"system", "developer", "user", "assistant", "tool", "function"})
+_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+_NUMERIC_FIELDS = ("temperature", "top_p", "presence_penalty", "frequency_penalty")
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _scrub_surrogates(value: Any) -> Any:
+    if isinstance(value, str):
+        return _SURROGATE_RE.sub("\ufffd", value) if _SURROGATE_RE.search(value) else value
+    if isinstance(value, list):
+        return [_scrub_surrogates(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub_surrogates(v) for k, v in value.items()}
+    return value
+
+
+def _normalize_chat_body(body: dict[str, Any]) -> Optional[JSONResponse]:
+    """v0.10.9 (ROUTER-STRESS-20261128): reject malformed shapes with a
+    400 instead of letting them crash the handler into a bare 500.
+
+    Found by the 2026-11-28 stress matrix: a non-object ``messages`` item
+    (``["hi"]``, ``[null]``) raised AttributeError, a non-numeric
+    ``max_tokens`` raised ValueError, and a negative ``max_tokens`` gave a
+    negative cost estimate that made a PAID model look cheaper than every
+    free one. Normalises in place: ``max_tokens``/``max_completion_tokens``
+    become positive ints, ``stream`` becomes a real bool (the string
+    "false" used to mean streaming on). Returns an error response or None.
+    """
+    for i, m in enumerate(body["messages"]):
+        if not isinstance(m, dict):
+            return _err(400, f"messages[{i}] must be an object", "invalid_request")
+        role = m.get("role")
+        if role not in _VALID_ROLES:
+            return _err(400, f"messages[{i}].role must be one of "
+                             f"{sorted(_VALID_ROLES)}", "invalid_request")
+        content = m.get("content")
+        if content is None:
+            if role in ("user", "system", "developer"):
+                return _err(400, f"messages[{i}].content is required for role "
+                                 f"{role}", "invalid_request")
+        elif isinstance(content, list):
+            if not all(isinstance(part, dict) for part in content):
+                return _err(400, f"messages[{i}].content parts must be objects",
+                            "invalid_request")
+        elif not isinstance(content, str):
+            return _err(400, f"messages[{i}].content must be a string, a list "
+                             "of parts, or null", "invalid_request")
+    # Sampling knobs: a wrong type here 400s at EVERY upstream, and the
+    # failover used to walk the whole fleet — paid spillway and even the
+    # premium last resort (whose temperature guard strips the field) —
+    # before answering. Reject once, here, for free.
+    for field in _NUMERIC_FIELDS:
+        v = body.get(field)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
+            return _err(400, f"{field} must be a number", "invalid_request")
+    tools = body.get("tools")
+    if tools is not None:
+        if not isinstance(tools, list) or not all(
+                isinstance(t, dict) and isinstance(t.get("function"), dict)
+                and isinstance(t["function"].get("name"), str)
+                for t in tools):
+            return _err(400, "tools must be a list of {type: function, function: "
+                             "{name, ...}} objects", "invalid_request")
+    rf = body.get("response_format")
+    if rf is not None and not isinstance(rf, dict):
+        return _err(400, "response_format must be an object", "invalid_request")
+    # reasoning_effort: an unknown value ("bogus", 7) 400s at most
+    # upstreams and walked the failover onto paid (live 2026-11-28:
+    # "bogus" was served by mistral/ministral-8b). The field is a hint,
+    # not a contract, so an unknown value is dropped (provider default)
+    # rather than refused; known values are case-normalised.
+    if "reasoning_effort" in body:
+        effort = body["reasoning_effort"]
+        norm = effort.strip().lower() if isinstance(effort, str) else None
+        if norm in _REASONING_EFFORTS:
+            body["reasoning_effort"] = norm
+        else:
+            body.pop("reasoning_effort")
+    # A lone UTF-16 surrogate ("\\ud800" in the JSON) is legal JSON but
+    # not encodable UTF-8: it crashed the sticky hash and every upstream
+    # call (httpx encodes UTF-8). Replace with U+FFFD, as browsers do.
+    body["messages"] = _scrub_surrogates(body["messages"])
+    for field in ("max_tokens", "max_completion_tokens"):
+        if field not in body or body[field] is None:
+            continue
+        v = body[field]
+        try:
+            if isinstance(v, bool):
+                raise ValueError
+            n = int(v) if isinstance(v, (int, float)) else int(str(v).strip())
+        except (TypeError, ValueError, OverflowError):
+            return _err(400, f"{field} must be a positive integer", "invalid_request")
+        if n < 1:
+            return _err(400, f"{field} must be a positive integer", "invalid_request")
+        body[field] = n
+    if "stream" in body and not isinstance(body["stream"], bool):
+        sv = body["stream"]
+        body["stream"] = sv.strip().lower() == "true" if isinstance(sv, str) else bool(sv)
+    return None
+
+
 def _message_text(msg: dict[str, Any]) -> str:
     content = msg.get("content")
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(p.get("text", "") for p in content
-                         if isinstance(p, dict) and p.get("type", "text") == "text")
+        return "\n".join(p["text"] for p in content
+                         if isinstance(p, dict) and p.get("type", "text") == "text"
+                         and isinstance(p.get("text"), str))
     return ""
 
 
@@ -996,6 +1106,8 @@ def create_app(config: Optional[GatewayConfig] = None,
     # hook); build_candidates demotes flagged entries within their
     # cost tier. See toolstats.py for gates and basis.
     app.state.toolstats = ToolErrorTracker(store)
+    # v0.10.11: burst spreading (in-flight + 429 cooldown hints).
+    app.state.spreader = LoadSpreader()
     app.state.tier_tool_stats = tiering.ToolStatsCache(app.state.toolstats)
     app.state.classifier = classifier
     app.state.provider_keys = provider_keys
@@ -1188,6 +1300,24 @@ def create_app(config: Optional[GatewayConfig] = None,
                 if e.id in tool_flagged:
                     skipped.append({"model": e.id,
                                     "reason": "tool_error_rate_demoted"})
+        # v0.10.11 (owner go 2026-11-28 1:40 AM MT): burst spreading.
+        # Reorders WITHIN a tier only (free / paid / premium, plus the
+        # tool-flag bit): entries that 429'd in the last few seconds go
+        # to the back of their tier, and contended equal-rank bands are
+        # spread by in-flight count with a seedable RNG tie-break. With
+        # no load the order is unchanged. See spread.py.
+        spreader = app.state.spreader
+        if spreader.enabled and len(candidates) > 1:
+            def _tier_key(e: ModelEntry) -> tuple:
+                return (tier_of(e.lane),
+                        1 if e.id in tool_flagged else 0)
+            candidates, moved = spreader.reorder(
+                candidates, tier_key=_tier_key,
+                quality=lambda e: _selection_quality(e, task_class, has_tools),
+                cost=lambda e: e.estimate_cost(est_tokens, max_tokens // 2))
+            for mid in moved:
+                skipped.append({"model": mid,
+                                "reason": "burst_cooldown_deprioritized"})
         return candidates, skipped
 
     def build_spillway_candidates(
@@ -1629,6 +1759,9 @@ def create_app(config: Optional[GatewayConfig] = None,
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list) \
                 or not body["messages"]:
             return _err(400, "messages must be a non-empty list", "invalid_request")
+        bad_shape = _normalize_chat_body(body)
+        if bad_shape is not None:
+            return bad_shape
         if app.state.governor.killswitch_active(client.id):
             return _err(403, f"client {client.id} is stopped by the admin killswitch",
                         "killswitch_active")
@@ -1669,6 +1802,10 @@ def create_app(config: Optional[GatewayConfig] = None,
                                if m.get("role") == "user"), "")
 
         scan = scan_messages(messages)
+        pii = scan_pii_messages(messages)
+        if pii and cfg.pii_detectors:
+            scan = ScanResult(sensitive=True,
+                              detectors=sorted(set(scan.detectors) | set(pii)))
         data_class = client.default_data_class
         if scan.sensitive and not cfg.sensitivity_log_only:
             data_class = "sensitive"
@@ -1799,6 +1936,9 @@ def create_app(config: Optional[GatewayConfig] = None,
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list) \
                 or not body["messages"]:
             return _err(400, "messages must be a non-empty list", "invalid_request")
+        bad_shape = _normalize_chat_body(body)
+        if bad_shape is not None:
+            return bad_shape
 
         # Manual killswitch: an operator stop, not a budget refusal.
         if app.state.governor.killswitch_active(client.id):
@@ -1864,6 +2004,10 @@ def create_app(config: Optional[GatewayConfig] = None,
 
         # ---- sensitivity scan ------------------------------------------
         scan = scan_messages(messages)
+        pii = scan_pii_messages(messages)
+        if pii and cfg.pii_detectors:
+            scan = ScanResult(sensitive=True,
+                              detectors=sorted(set(scan.detectors) | set(pii)))
         data_class = client.default_data_class
         sensitive_active = scan.sensitive and not cfg.sensitivity_log_only
         if sensitive_active:
@@ -2013,12 +2157,18 @@ def create_app(config: Optional[GatewayConfig] = None,
             model=None, lane=None, skipped=skipped, stream=stream,
             sticky=sticky_used, data_class=data_class,
             sensitive_detectors=scan.detectors if scan.sensitive else [],
+            sensitive_match_shapes=scan.match_shapes if scan.sensitive else [],
             sidecar_fallback=classification.sidecar_fallback,
             override=("header" if level_override else f"alias:{alias}" if alias else None),
             latency_classify_ms=round(classify_ms, 2),
             latency_queue_ms=round(queue_ms, 2),
             tool_error_next_turn=has_tool_error,
         )
+        if pii and not cfg.pii_detectors:
+            record.signals.append("pii_log_only:" + ",".join(pii))
+        # v0.10.11: an explicit model pin opts out of attempt-time
+        # burst reordering (plain attribute, not a serialized field).
+        record.spread_pinned = explicit_entry is not None  # type: ignore[attr-defined]
         fingerprint = telemetry.outcomes.fingerprint(
             client.id, system_text, last_user_text, [n for n in tool_names if n])
         record.repeat_within_60s = telemetry.outcomes.check_and_record(fingerprint)
@@ -2161,7 +2311,14 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
     the critical path: a ledger failure must not break serving, so
     errors fold into a route-record signal instead of raising.
     Selection does not read any of this in v0.8.0 (decision J-2).
+    v0.10.11: a 429/503 also starts the short per-model burst cooldown
+    (spread.py) - a per-process ordering hint, not a demotion.
     """
+    if outcome == "failed" and status is not None:
+        try:
+            app.state.spreader.note_status(entry.id, status, headers)
+        except Exception:  # noqa: BLE001 - a hint must never break serving
+            pass
     try:
         pool = pool_for(entry)
         failure = None
@@ -2204,6 +2361,11 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                 record.would_demote.append(ann)
     except Exception:  # noqa: BLE001 — observability never breaks serving
         record.signals.append("attempt_ledger_error")
+
+
+def _spread_tier_key(e: ModelEntry) -> int:
+    """Attempt-time tier key (v0.10.11): free / paid / premium."""
+    return tier_of(e.lane)
 
 
 class _DepthBudget:
@@ -2271,6 +2433,9 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
     # first-pass candidate failed upstream (v0.5.5).
     spillway_engaged = spillway_reason is not None
     budget = _DepthBudget(app.state.cfg.max_upstream_attempts)
+    # v0.10.11: attempt-time burst reorder is off for an explicit pin
+    # (the caller asked for that model first).
+    spread_ok = not getattr(record, "spread_pinned", False)
     idx = 0
     while True:
         if budget.exhausted():
@@ -2301,6 +2466,11 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                 _keep_premium_skips(skipped, extra_skipped)
             if not early:
                 break
+        if spread_ok and idx not in retried_same:
+            moved_back = app.state.spreader.promote_uncooled(
+                candidates, idx, _spread_tier_key, attempted)
+            if moved_back:
+                record.signals.append(f"burst_cooldown_reordered:{moved_back}")
         entry = candidates[idx]
         attempted.add(entry.id)
         payload = upstream_body(body, entry, est_tokens, stream=False,
@@ -2308,8 +2478,15 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
         budget_override = None
         budget.calls += 1
         t_u0 = time.perf_counter()
+        app.state.spreader.acquire(entry.id)
         try:
-            resp = await call_upstream(entry, payload)
+            try:
+                resp = await call_upstream(entry, payload)
+            finally:
+                _conc = app.state.spreader.inflight.get(entry.id, 0)
+                app.state.spreader.release(entry.id)
+            if resp.status_code < 400:
+                app.state.spreader.note_ok(entry.id, _conc)
         except (httpx.TimeoutException, httpx.TransportError):
             record.latency_upstream_ms += (time.perf_counter() - t_u0) * 1000
             skipped.append({"model": entry.id, "reason": "upstream_unreachable"})
@@ -2484,7 +2661,23 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                              record.cost_estimate_usd, False)
     http: httpx.AsyncClient = app.state.http
 
+    inflight_held: list[str] = []
+    spread_ok = not getattr(record, "spread_pinned", False)
+
+    def _release_held() -> None:
+        while inflight_held:
+            app.state.spreader.release(inflight_held.pop())
+
     async def produce() -> AsyncIterator[str]:
+        # v0.10.11: in-flight counters are released per attempt (top of
+        # the loop) and, whatever happens, when the stream ends.
+        try:
+            async for item in _produce():
+                yield item
+        finally:
+            _release_held()
+
+    async def _produce() -> AsyncIterator[str]:
         nonlocal candidates, spillway_reason
         escalated = False
         if spillway_reason is not None:
@@ -2500,6 +2693,7 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
         idx = 0
         finalized = False
         while True:
+            _release_held()
             if budget.exhausted():
                 _note_depth_cap(record, skipped, budget)
                 break
@@ -2536,10 +2730,18 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     _keep_premium_skips(skipped, extra_skipped)
                 if not early:
                     break
+            if spread_ok:
+                moved_back = app.state.spreader.promote_uncooled(
+                    candidates, idx, _spread_tier_key, attempted)
+                if moved_back:
+                    record.signals.append(
+                        f"burst_cooldown_reordered:{moved_back}")
             entry = candidates[idx]
             attempted.add(entry.id)
             payload = upstream_body(body, entry, est_tokens, stream=True)
             budget.calls += 1
+            app.state.spreader.acquire(entry.id)
+            inflight_held.append(entry.id)
             url = f"{entry.effective_base_url}/chat/completions"
             hdrs = {"Content-Type": "application/json"}
             key = app.state.provider_keys.get(entry.provider)
@@ -2554,6 +2756,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
             try:
                 async with http.stream("POST", url, json=payload, headers=hdrs) as resp:
                     if resp.status_code != 200:
+                        # v0.10.11: free the in-flight slot first so the
+                        # 429 is judged against the OTHER open calls.
+                        _release_held()
                         raw = await asyncio.wait_for(
                             resp.aread(),
                             timeout=cfg.stream_first_chunk_timeout_s)
@@ -2569,6 +2774,8 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                            f"upstream_{resp.status_code}")
                         idx += 1
                         continue
+                    app.state.spreader.note_ok(
+                        entry.id, app.state.spreader.inflight.get(entry.id, 0))
                     assembler = ToolCallAssembler()
                     buffered: list[str] = []
                     decided: Optional[str] = None   # None | "text" | "tool"
@@ -2588,6 +2795,18 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     # guard and pre-commit failover apply unchanged.
                     line_iter = resp.aiter_lines().__aiter__()
                     first_line = True
+                    # v0.10.9 (ROUTER-STRESS-20261128): chunks before
+                    # the first content/tool chunk (role-only deltas,
+                    # keep-alives) are held, not committed, and an
+                    # in-stream error event before any content is a
+                    # FAILED ATTEMPT that fails over. Live: Groq's
+                    # tool_use_failed arrives as a data: {"error":...}
+                    # event after a role chunk; the role chunk used to
+                    # commit the stream, so the error was handed to
+                    # OpenClaw ("LLM request rejected: Tool call
+                    # validation failed") instead of the next model.
+                    pre_content: list[str] = []
+                    stream_error: Optional[str] = None
                     while True:
                         bound = cfg.stream_first_chunk_timeout_s \
                             if first_line else cfg.stream_stall_timeout_s
@@ -2613,6 +2832,10 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                             # at chunk level, not inside a usage object.
                             usage_data = {**usage_data,
                                           "usageMetadata": chunk["usageMetadata"]}
+                        if chunk.get("error") and not committed \
+                                and decided != "tool":
+                            stream_error = payload_str[:2000]
+                            break
                         choice = (chunk.get("choices") or [{}])[0]
                         delta = choice.get("delta") or {}
                         is_tool = bool(delta.get("tool_calls"))
@@ -2625,6 +2848,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         if decided == "tool":
                             # Buffer tool-call chunks to completion; the
                             # client sees nothing until validation passes.
+                            if pre_content:
+                                buffered.extend(pre_content)
+                                pre_content = []
                             assembler.feed(chunk)
                             buffered.append(sse_line)
                             continue
@@ -2632,9 +2858,28 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         if is_text:
                             saw_content = True
                             content_chars += len(delta["content"])
+                        if not committed and not is_text:
+                            pre_content.append(sse_line)
+                            continue
+                        if pre_content:
+                            for held in pre_content:
+                                yield held
+                            pre_content = []
                         committed = True
                         yield sse_line
                     record.latency_upstream_ms += (time.perf_counter() - t_u0) * 1000
+                    if stream_error is not None:
+                        skipped.append({"model": entry.id,
+                                        "reason": "upstream_stream_error"})
+                        record.signals.append(
+                            f"stream_error_before_commit:{entry.id}")
+                        _record_attempt(app, record, client, entry,
+                                        outcome="failed", status=None,
+                                        body_text=stream_error)
+                        idx += 1
+                        continue
+                    for held in pre_content:
+                        yield held
 
                     if decided == "tool":
                         assembled = assembler.assembled_response()

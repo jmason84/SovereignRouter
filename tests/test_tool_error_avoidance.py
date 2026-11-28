@@ -21,6 +21,16 @@ removed, never disabled. Free-first is absolute — a flagged free entry
 still precedes every paid candidate. Non-tool turns are untouched,
 pins still reach flagged entries (J-1 semantics unchanged), and a
 flagged entry still serves when it is the only candidate left.
+
+v0.11.0 (quality-first routing, owner directive 2026-11-28) supersedes
+the placement for flagged FREE entries: the Nov 27–28 measurements
+showed the within-tier demotion was structurally defeated by sticky
+re-insertion (79% of the flagged free-router's agent serves arrived
+via sticky at position 0). A flagged free entry is now held out of the
+free pass into a tail behind the paid lane
+(``tool_error_rate_excluded``), sticky can no longer resurrect it, and
+flagged PAID entries keep the within-tier demotion above unchanged.
+The tracker gates themselves are untouched.
 """
 
 from __future__ import annotations
@@ -130,7 +140,12 @@ def _shadow(client, with_tools=True):
     return r.json()
 
 
-def test_tool_turn_demotes_flagged_entry_within_its_tier(tmp_path):
+def test_tool_turn_excludes_flagged_free_entry_to_tail(tmp_path):
+    # v0.11.0 premise update: this was the v0.10.2 within-tier demotion
+    # test. Quality-first routing moves a flagged FREE entry to a tail
+    # behind the paid lane (the demotion was defeated by sticky
+    # re-insertion — see the module docstring); flagged PAID entries
+    # keep the demotion, asserted in test_quality_first_routing.
     app = build_app(tmp_path)
     from fastapi.testclient import TestClient
     with TestClient(app) as client:
@@ -140,19 +155,22 @@ def test_tool_turn_demotes_flagged_entry_within_its_tier(tmp_path):
         _seed(app.state.toolstats, first["model"], 120, 41)   # ~34%
         after = _shadow(client)
         ids = [c["model"] for c in after["candidates"]]
-        # demoted, not removed: still a candidate, no longer first
+        # held out, not removed: still a candidate, no longer first
         assert first["model"] in ids
         assert ids[0] != first["model"]
-        # free-first is absolute: the flagged FREE entry still
-        # precedes every paid/premium candidate
+        # the tail sits BEHIND the paid lane (the v0.11.0 change:
+        # free-first now holds among QUALIFIED free entries only)
         lanes = {c["model"]: c["lane"] for c in after["candidates"]}
         paid_idx = [i for i, m in enumerate(ids)
                     if lanes[m] in ("paid", "premium")]
         if paid_idx:
-            assert ids.index(first["model"]) < min(paid_idx)
-        # and the demotion is annotated on the decision
+            assert ids.index(first["model"]) > max(paid_idx)
+        # and the exclusion is annotated on the decision, with the old
+        # demotion annotation gone for free entries
         assert {"model": first["model"],
-                "reason": "tool_error_rate_demoted"} in after["skipped"]
+                "reason": "tool_error_rate_excluded"} in after["skipped"]
+        assert {"model": first["model"],
+                "reason": "tool_error_rate_demoted"} not in after["skipped"]
 
 
 def test_non_tool_turn_is_untouched_by_flagging(tmp_path):

@@ -492,7 +492,8 @@ class QuotaStore:
         """Attempt-failure aggregates for the governor's daily
         failure_rollup_digest (v0.10.1): entry_missing totals with
         top models, pool-scope congested totals with top pools, and
-        the request_fault total, over [since, until)."""
+        the request_fault total, over [since, until). v0.12.0 adds
+        upstream_hang totals with top models (issue #35)."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT failure_class, scope, scope_target, model_id,"
@@ -506,6 +507,8 @@ class QuotaStore:
         pool_total = 0
         pool_targets: dict[str, int] = {}
         rf_total = 0
+        hang_total = 0
+        hang_models: dict[str, int] = {}
         for r in rows:
             n = int(r["n"])
             if r["failure_class"] == "entry_missing":
@@ -519,6 +522,10 @@ class QuotaStore:
                 pool_targets[tgt] = pool_targets.get(tgt, 0) + n
             elif r["failure_class"] == "request_fault":
                 rf_total += n
+            elif r["failure_class"] == "upstream_hang":
+                hang_total += n
+                hang_models[r["model_id"]] = \
+                    hang_models.get(r["model_id"], 0) + n
         top = lambda d: sorted(d.items(), key=lambda kv: -kv[1])[:3]  # noqa: E731
         return {
             "entry_missing_total": em_total,
@@ -526,6 +533,8 @@ class QuotaStore:
             "pool_congested_total": pool_total,
             "pool_congested_targets": top(pool_targets),
             "request_fault_total": rf_total,
+            "upstream_hang_total": hang_total,
+            "upstream_hang_models": top(hang_models),
         }
 
     def attempt_counts(self, since: float) -> dict[str, int]:

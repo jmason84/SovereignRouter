@@ -100,7 +100,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from classifier import REQUIRED_QUALITY, Classifier
 from clients import ALIASES, ClientPolicy, ClientStore, extract_bearer_key, load_clients
 from governor import EmergencyConfig, Governor
-from pools import (DemotionTracker, classify_failure,
+from pools import (DemotionTracker, classify_failure, classify_hang,
                    classify_truncated_tool_call, pool_for)
 from quota import AttemptEvent, QuotaStore, UsageEvent
 from registry import FREE_LANES, ModelEntry, Registry, load_registry
@@ -114,7 +114,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
 # a client sends is dropped so provider-specific junk cannot leak across
@@ -679,6 +679,29 @@ STREAM_STALL_TIMEOUT_S = 60.0
 # Bounded and self-healing by construction: an expiry timestamp in
 # the quota store, no manual reset, no permanent state.
 STREAM_ABORT_COOLDOWN_S = 600.0
+# v0.12.0 (issue #35) upstream hang cutoff. The cascade failed over on
+# ERRORS but not on SILENCE: a free upstream that accepts a request
+# and produces nothing held the turn until the transport's flat 120 s
+# read timeout — or longer, when it dribbled just enough to keep the
+# read alive (ledger 2026-12-01: single Hermes calls at upstream_ms
+# 303,779 / 302,611 / 302,476-for-4-tokens; Hermes' own
+# stale-provider watchdog at ~240-300 s was the only backstop). The
+# TTFT (time-to-first-token) cutoff bounds the wait for the FIRST
+# token on both paths. Streaming: it governs the pre-first-line bound
+# — the effective bound is min(this, the v0.8.2 first-chunk bound),
+# so the older knob can only tighten it — while the inter-chunk
+# stall bound is unchanged. Non-streaming: there are no observable
+# first bytes short of the full body on this call path, so the
+# cutoff bounds the whole response wait. A cutoff expiry aborts the
+# attempt and fails over in the existing selection order (the same
+# jump a 429 gets, extended to hangs); the attempt is ledgered as
+# failure class ``upstream_hang`` (pools.classify_hang) with the
+# cutoff and elapsed ms, and fed to the demotion tracker the way a
+# model-scope congested failure is. Default 40 s: inside the issue's
+# 30-45 s band, far above every healthy lane's observed
+# time-to-first-token (seconds, incl. queued free tiers), far below
+# the 240-300 s client watchdog it replaces as the first responder.
+TTFT_CUTOFF_S = 40.0
 MIN_OUTPUT_TOKENS = 64             # reserve used by the context-fit check
 TOKEN_ESTIMATE_FACTOR = 1.05       # carried from v0.3 (o200k_base x1.05)
 
@@ -753,6 +776,10 @@ class GatewayConfig:
     stream_abort_cooldown_s: float = float(
         os.environ.get("SOVEREIGN_STREAM_ABORT_COOLDOWN_S",
                        STREAM_ABORT_COOLDOWN_S))
+    # v0.12.0 (issue #35): time-to-first-token cutoff on both the
+    # streaming and non-streaming upstream paths.
+    ttft_cutoff_s: float = float(
+        os.environ.get("SOVEREIGN_TTFT_CUTOFF_S", TTFT_CUTOFF_S))
     # v0.10.5 (Job B): hard cap on upstream attempts per turn (all
     # passes together; the 72h census to 2026-11-27 saw depths of 21).
     max_upstream_attempts: int = int(
@@ -2518,7 +2545,9 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                     headers: Any = None, transport: bool = False,
                     units: float = 0.0,
                     truncated_tool_call: bool = False,
-                    usage: Any = None) -> None:
+                    usage: Any = None,
+                    hang: bool = False,
+                    hang_elapsed_ms: Optional[float] = None) -> None:
     """Write one attempt to the pool ledger (v0.8.0, aspect E).
 
     Every upstream attempt lands here exactly once: failures are
@@ -2540,7 +2569,13 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
     try:
         pool = pool_for(entry)
         failure = None
-        if outcome == "failed":
+        if outcome == "failed" and hang:
+            # v0.12.0 (issue #35): the gateway's own TTFT cutoff
+            # aborted this attempt — the upstream produced no status
+            # and no body, so there is nothing for classify_failure
+            # to classify; the hang class is assigned directly.
+            failure = classify_hang(entry)
+        elif outcome == "failed":
             failure = classify_failure(
                 entry=entry, status=status, body_text=body_text[:2000],
                 headers=headers, transport=transport)
@@ -2561,6 +2596,18 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
         depth = getattr(record, "attempt_ordinal", 0)
         record.attempt_ordinal = depth + 1  # type: ignore[attr-defined]
         p_cost, r_tokens = _attempt_usage_extras(usage)
+        err_body = body_text
+        if outcome == "failed" and hang and not err_body:
+            # Issue #35 spec: the hang row carries the model (the
+            # row's model_id), the cutoff and the elapsed ms. A hang
+            # has no upstream body to store, so the gateway's own
+            # diagnostic rides the error_body field instead.
+            err_body = (
+                f"ttft_timeout: no first token within "
+                f"{app.state.cfg.ttft_cutoff_s:.0f}s cutoff "
+                f"(elapsed {hang_elapsed_ms:.0f} ms)"
+                if hang_elapsed_ms is not None else
+                "ttft_timeout: no first token within cutoff")
         app.state.store.record_attempt(AttemptEvent(
             ts=time.time(), client_id=client.id, provider=entry.provider,
             model_id=entry.id, pool_id=pool.id, outcome=outcome,
@@ -2571,7 +2618,7 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
             would_demote=json.dumps(annotations) if annotations else None,
             fallback_depth=depth, provider_cost_usd=p_cost,
             reasoning_tokens=r_tokens,
-            error_body=_scrub_error_body(body_text)
+            error_body=_scrub_error_body(err_body)
             if outcome == "failed" else None))
         seen = {(a["scope"], a["target"]) for a in record.would_demote}
         for ann in annotations:
@@ -2768,13 +2815,26 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
         budget.calls += 1
         t_u0 = time.perf_counter()
         app.state.spreader.acquire(entry.id)
+        resp = None
+        hang = False
         try:
             try:
-                resp = await call_upstream(entry, payload)
+                # v0.12.0 (issue #35): the TTFT cutoff bounds the wait
+                # for the response — a silent upstream is aborted
+                # here instead of holding the turn for the transport's
+                # flat 120 s read timeout (or longer, if it dribbles).
+                # wait_for's bare TimeoutError is the cutoff firing;
+                # httpx's own timeout types are NOT TimeoutError
+                # subclasses and keep the transport branch below.
+                resp = await asyncio.wait_for(
+                    call_upstream(entry, payload),
+                    timeout=app.state.cfg.ttft_cutoff_s)
+            except TimeoutError:
+                hang = True
             finally:
                 _conc = app.state.spreader.inflight.get(entry.id, 0)
                 app.state.spreader.release(entry.id)
-            if resp.status_code < 400:
+            if resp is not None and resp.status_code < 400:
                 app.state.spreader.note_ok(entry.id, _conc)
         except (httpx.TimeoutException, httpx.TransportError):
             record.latency_upstream_ms += (time.perf_counter() - t_u0) * 1000
@@ -2785,6 +2845,26 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                 app.state.sticky.invalidate(conv_key)
             # Transport failures classify model-scope: they count
             # toward the step-up bound but burn no scope (v0.11.0).
+            if entry.lane in FREE_LANES:
+                free_failures += 1
+            idx = _next_idx(idx)
+            continue
+        if hang:
+            # v0.12.0 (issue #35): the hang is its own failure class,
+            # failed over exactly like an error — the same model is
+            # never retried within the request (attempted-set +
+            # advance), and the class feeds the demotion tracker via
+            # _record_attempt the way congested does. Model scope:
+            # counts toward the step-up bound, burns no scope.
+            elapsed_ms = (time.perf_counter() - t_u0) * 1000
+            record.latency_upstream_ms += elapsed_ms
+            skipped.append({"model": entry.id, "reason": "upstream_hang"})
+            record.signals.append(f"upstream_hang:{entry.id}")
+            _record_attempt(app, record, client, entry,
+                            outcome="failed", hang=True,
+                            hang_elapsed_ms=elapsed_ms)
+            if record.sticky:
+                app.state.sticky.invalidate(conv_key)
             if entry.lane in FREE_LANES:
                 free_failures += 1
             idx = _next_idx(idx)
@@ -3132,6 +3212,12 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
             # already committed for THIS candidate — including when the
             # failure happened before the in-stream reset further down.
             committed = False
+            # v0.12.0 (issue #35): True while the FIRST stream line is
+            # still outstanding — the handler below reads it to tell a
+            # TTFT hang (no first token within the cutoff) apart from
+            # a mid-stream transport failure. Hoisted for the same
+            # reason as committed.
+            ttft_pending = False
             try:
                 async with http.stream("POST", url, json=payload, headers=hdrs) as resp:
                     if resp.status_code != 200:
@@ -3195,8 +3281,15 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     # validation failed") instead of the next model.
                     pre_content: list[str] = []
                     stream_error: Optional[str] = None
+                    ttft_pending = True
                     while True:
-                        bound = cfg.stream_first_chunk_timeout_s \
+                        # v0.12.0 (issue #35): the TTFT cutoff governs
+                        # the pre-first-line bound — the effective
+                        # bound is the tighter of it and the v0.8.2
+                        # first-chunk bound; the inter-chunk stall
+                        # bound is unchanged.
+                        bound = min(cfg.stream_first_chunk_timeout_s,
+                                    cfg.ttft_cutoff_s) \
                             if first_line else cfg.stream_stall_timeout_s
                         try:
                             line = await asyncio.wait_for(
@@ -3204,6 +3297,7 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         except StopAsyncIteration:
                             break
                         first_line = False
+                        ttft_pending = False
                         if not line.startswith("data:"):
                             continue
                         payload_str = line[5:].strip()
@@ -3364,12 +3458,31 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     return
             except (httpx.TimeoutException, httpx.TransportError,
                     TimeoutError) as exc:
-                record.latency_upstream_ms += (time.perf_counter() - t_u0) * 1000
+                elapsed_ms = (time.perf_counter() - t_u0) * 1000
+                record.latency_upstream_ms += elapsed_ms
+                # v0.12.0 (issue #35): a bare TimeoutError while the
+                # FIRST line is still outstanding is a hang — the TTFT
+                # cutoff (or the v0.8.2 first-chunk bound; the same
+                # silence) fired before any token arrived. It gets its
+                # own failure class instead of the generic transport
+                # class, so the ledger can tell a wedged model from a
+                # dropped connection. A hang is never committed (no
+                # line was ever received), so the commit guard below
+                # is unreachable for it and pre-commit failover applies.
+                is_hang = isinstance(exc, TimeoutError) \
+                    and not isinstance(exc, httpx.TimeoutException) \
+                    and ttft_pending
                 # v0.8.0: the attempt is recorded FIRST in this handler —
                 # when the v0.7.0 commit guard merges in, its post-commit
                 # return path must not bypass the ledger write.
-                _record_attempt(app, record, client, entry,
-                                outcome="failed", transport=True)
+                if is_hang:
+                    _record_attempt(app, record, client, entry,
+                                    outcome="failed", hang=True,
+                                    hang_elapsed_ms=elapsed_ms)
+                    record.signals.append(f"upstream_hang:{entry.id}")
+                else:
+                    _record_attempt(app, record, client, entry,
+                                    outcome="failed", transport=True)
                 # v0.8.2 (F-11): EVERY streaming abort — transport drop
                 # or one of the new first-chunk / stall bounds firing
                 # (a bare TimeoutError, not httpx's) — cools the entry,
@@ -3409,7 +3522,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                             "code": "stream_interrupted"}}) + "\n\n")
                     finalized = True
                     return
-                skipped.append({"model": entry.id, "reason": "upstream_unreachable"})
+                skipped.append({"model": entry.id,
+                                "reason": "upstream_hang" if is_hang
+                                else "upstream_unreachable"})
                 if entry.lane in FREE_LANES:
                     free_failures += 1
                 idx = _next_idx(idx)

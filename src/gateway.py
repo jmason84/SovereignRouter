@@ -687,10 +687,13 @@ STREAM_ABORT_COOLDOWN_S = 600.0
 # 303,779 / 302,611 / 302,476-for-4-tokens; Hermes' own
 # stale-provider watchdog at ~240-300 s was the only backstop). The
 # TTFT (time-to-first-token) cutoff bounds the wait for the FIRST
-# token on both paths. Streaming: it governs the pre-first-line bound
-# — the effective bound is min(this, the v0.8.2 first-chunk bound),
-# so the older knob can only tighten it — while the inter-chunk
-# stall bound is unchanged. Non-streaming: there are no observable
+# token on both paths. Streaming: it governs the whole pre-first-line
+# wait — response headers AND the first line (a wedged upstream sends
+# neither; an unbounded stream entry alone held a turn for the flat
+# 120 s in the scratch acceptance run) — with effective bound
+# min(this, the v0.8.2 first-chunk bound), so the older knob can only
+# tighten it — while the inter-chunk stall bound is unchanged.
+# Non-streaming: there are no observable
 # first bytes short of the full body on this call path, so the
 # cutoff bounds the whole response wait. A cutoff expiry aborts the
 # attempt and fails over in the existing selection order (the same
@@ -3219,7 +3222,31 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
             # reason as committed.
             ttft_pending = False
             try:
-                async with http.stream("POST", url, json=payload, headers=hdrs) as resp:
+                # v0.12.0 (issue #35): the TTFT bound covers the wait
+                # for response HEADERS too, not just the body reads
+                # after them — a truly wedged upstream sends nothing
+                # at all, and an unbounded stream entry held the turn
+                # for the transport's flat 120 s in the scratch
+                # acceptance run. ttft_pending is True across the
+                # entry wait so the abort handler classifies an entry
+                # timeout as the hang it is; it clears when headers
+                # arrive and re-arms for the first line below.
+                first_bound = min(cfg.stream_first_chunk_timeout_s,
+                                  cfg.ttft_cutoff_s)
+                ttft_pending = True
+                stream_cm = http.stream("POST", url, json=payload,
+                                        headers=hdrs)
+                try:
+                    resp = await asyncio.wait_for(
+                        stream_cm.__aenter__(), timeout=first_bound)
+                except BaseException:
+                    try:
+                        await stream_cm.__aexit__(None, None, None)
+                    except Exception:  # noqa: BLE001 - best-effort close
+                        pass
+                    raise
+                ttft_pending = False
+                try:
                     if resp.status_code != 200:
                         # v0.10.11: free the in-flight slot first so the
                         # 429 is judged against the OTHER open calls.
@@ -3288,8 +3315,7 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         # bound is the tighter of it and the v0.8.2
                         # first-chunk bound; the inter-chunk stall
                         # bound is unchanged.
-                        bound = min(cfg.stream_first_chunk_timeout_s,
-                                    cfg.ttft_cutoff_s) \
+                        bound = first_bound \
                             if first_line else cfg.stream_stall_timeout_s
                         try:
                             line = await asyncio.wait_for(
@@ -3456,6 +3482,8 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                      usage=usage_data)
                     finalized = True
                     return
+                finally:
+                    await stream_cm.__aexit__(None, None, None)
             except (httpx.TimeoutException, httpx.TransportError,
                     TimeoutError) as exc:
                 elapsed_ms = (time.perf_counter() - t_u0) * 1000

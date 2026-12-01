@@ -155,6 +155,15 @@ async def _handler(request: httpx.Request) -> httpx.Response:
     if model == PIN_MODEL and "SLOWOK" in text and not body.get("stream"):
         await asyncio.sleep(1.0)  # slow, but alive and inside a 3 s cutoff
         return fake_upstream(request)
+    if model == PIN_MODEL and "HANGHEADERS" in text and body.get("stream"):
+        # The real-world hang shape (found by the scratch-gateway
+        # acceptance run, 2026-12-01): the upstream accepts the
+        # connection and sends NOTHING — no response headers at all.
+        # A MockTransport handler sleeping here delays the Response
+        # object itself, i.e. the headers, which is exactly what a
+        # wedged upstream does to http.stream()'s entry.
+        await asyncio.sleep(6.0)
+        return fake_upstream(request)
     return fake_upstream(request)
 
 
@@ -258,6 +267,32 @@ def test_stream_hang_cut_at_cutoff_and_fails_over(tmp_path):
     # cooldown applies, so a client retry does not re-pick it.
     until = app.state.store.stream_cooldown_until(PIN)
     assert until is not None and until > time.time() + 60
+
+
+# ----------------------------------------------------------------------
+# (a2) streaming, headers shape: the upstream sends no response
+#      headers at all — the stream-entry wait itself is inside the
+#      TTFT bound, not just the body reads after it
+# ----------------------------------------------------------------------
+def test_stream_hang_before_headers_cut_at_cutoff(tmp_path):
+    app = _app(tmp_path, _handler, ttft_cutoff_s=0.4,
+               stream_first_chunk_timeout_s=5.0)
+    with TestClient(app) as client:
+        t0 = time.monotonic()
+        r = client.post("/v1/chat/completions",
+                        json=chat_body("HANGHEADERS please", model=PIN,
+                                       stream=True),
+                        headers=auth("hermes"))
+        elapsed = time.monotonic() - t0
+    assert elapsed < 4.0, \
+        f"headers hang cut took {elapsed:.1f}s (wedge was 6s)"
+    assert r.status_code == 200
+    assert "Hello" in r.text and "world" in r.text   # sibling served
+    rec = _last_record(app)
+    assert rec.model != PIN
+    assert {"model": PIN, "reason": "upstream_hang"} in rec.skipped
+    rows = _attempts(app, PIN)
+    assert rows and rows[-1]["failure_class"] == "upstream_hang"
 
 
 # ----------------------------------------------------------------------

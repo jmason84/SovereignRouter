@@ -99,7 +99,9 @@ def test_kilo_beam_trains_on_prompts_and_probe():
 
 
 def test_enabled_count_unchanged():
-    assert sum(1 for e in REG.entries if e.enabled) == 78
+    # 78 at the v0.10.8 import; the 2026-12-01 registry fix list
+    # disabled eight dead entries (none of them imports): 70.
+    assert sum(1 for e in REG.entries if e.enabled) == 70
     assert len(REG.entries) == 111
 
 

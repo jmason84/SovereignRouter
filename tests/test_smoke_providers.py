@@ -257,6 +257,20 @@ V0107_IMPORT_DISABLED_IDS = (
 # v0.10.8 (ROUTER-KEYS-20261127, Jordan's go 2026-11-27 23:39 MST): keys
 # installed on VM103; one more OrcaRouter free route added, disabled.
 V0108_DISABLED_IDS = ("orcarouter/deepseek-v4-flash-free",)
+# 2026-12-01 (registry fix list, owner's order): eight more entries
+# disabled on proof — novita/llama-3.1-8b (403 ACCESS_DENY, 23 attempts
+# 0 served), novita/glm-4.7-flash (404 MODEL_NOT_FOUND since
+# 2026-11-13), novita/kimi-k2.5 (pinned probe 2026-12-01: 404
+# MODEL_NOT_FOUND), openrouter/ling-3.2-flash-free (free slug retired
+# upstream, 404s), and four nRouter routes whose registry name forms
+# 404 as unknown-model upstream (their correct spellings are a future
+# re-spell pass, deliberately not part of the fix list).
+FIXLIST_20261201_DISABLED_IDS = (
+    "novita/llama-3.1-8b", "novita/glm-4.7-flash", "novita/kimi-k2.5",
+    "openrouter/ling-3.2-flash-free",
+    "nrouter/amazon-nova-lite-v1", "nrouter/qwen3-32b",
+    "nrouter/qwen3-coder-480b-a35b", "nrouter/llama-3.3-70b-instruct",
+)
 # Every entry whose provider posture was reviewed and NOT cleared for
 # sensitive traffic. The gateway drops these for sensitive turns in
 # every pass, pins included (gateway v0.5.6+).
@@ -287,6 +301,10 @@ SENSITIVE_EXCLUDED_IDS = (
     # OpenRouter siblings (owner's ruling 2026-11-15).
     "openrouter/dots-3-note-preview-free",
     "openrouter/north-mini-code-free",
+    # 2026-12-01 (registry fix list): the OpenRouter free meta-router
+    # joins the flagged set — it rotates over unverifiable free
+    # backends; both private-free siblings already carried the flag.
+    "openrouter/free-router",
     # 2026-11-17: nRouter is an aggregator — all ten routes flagged
     # provider-wide at build-in (owner's order; terms are
     # zero-retention / no-training, but upstreams are third-party
@@ -364,7 +382,9 @@ def test_registry_counts_and_unique_ids():
     # 98 - 15 = 83.
     # 2026-11-27 (v0.10.3): the five error-body-proven dead lanes
     # (meta x3, ollama, novita) disabled: 98 - 20 = 78.
-    assert sum(1 for e in REG.entries if e.enabled) == 78
+    # 2026-12-01 (registry fix list): eight more dead entries
+    # disabled (see FIXLIST_20261201_DISABLED_IDS): 111 - 41 = 70.
+    assert sum(1 for e in REG.entries if e.enabled) == 70
 
 
 def test_registry_get_by_id_is_exact_for_every_entry():
@@ -393,7 +413,7 @@ def test_disabled_entries_are_exactly_the_known_set():
         set(NOV15_DISABLED_IDS) | set(V091_DISABLED_IDS) | \
         set(NROUTER_DISABLED_IDS) | set(V0102_DISABLED_IDS) | \
         set(V0103_DISABLED_IDS) | set(V0107_IMPORT_DISABLED_IDS) | \
-        set(V0108_DISABLED_IDS)
+        set(V0108_DISABLED_IDS) | set(FIXLIST_20261201_DISABLED_IDS)
     # the siliconflow entry is a duplicate ROUTE, not a distinct
     # model: DeepSeek V4 Pro is still reachable via the direct entry
     assert BY_ID["siliconflow/deepseek-v4-pro"].model == \
@@ -651,12 +671,12 @@ PHASE2_ENTRIES = {
     "deepinfra/llama-3.1-8b-turbo": ("paid", True, 131072, (0.02, 0.04)),
     "deepinfra/mistral-small-24b": ("paid", True, 32768, (0.05, 0.08)),
     "deepinfra/qwen3.8-27b": ("paid", True, 262144, (0.20, 2.50)),
-    "novita/llama-3.1-8b": ("paid", True, 16384, (0.02, 0.05)),
-    "novita/glm-4.7-flash": ("paid", True, 200000, (0.07, 0.40)),
+    "novita/llama-3.1-8b": ("paid", False, 16384, (0.02, 0.05)),  # 2026-12-01 fix list: disabled (403 ACCESS_DENY)
+    "novita/glm-4.7-flash": ("paid", False, 200000, (0.07, 0.40)),  # 2026-12-01 fix list: disabled (404 MODEL_NOT_FOUND)
     "novita/qwen3.8-flash": ("paid", True, 1000000, (0.15, 0.47)),
     "novita/deepseek-v4-flash-0731": ("paid", True, 1048576, (0.44, 1.32)),
     "novita/qwen3.8-27b": ("paid", True, 1000000, (0.42, 3.00)),
-    "novita/kimi-k2.5": ("paid", True, 262144, (0.60, 3.00)),
+    "novita/kimi-k2.5": ("paid", False, 262144, (0.60, 3.00)),  # 2026-12-01 fix list: disabled (probe 404 MODEL_NOT_FOUND)
     "novita/glm-4.6": ("paid", True, 204800, (0.55, 2.20)),
     "huggingface/glm-5.3-flash": ("paid", True, 1048576, (0.15, 0.50)),
     "huggingface/qwen3.8-27b": ("paid", True, 262144, (0.20, 2.50)),
@@ -1063,12 +1083,12 @@ PIN_CASES = {
     "deepinfra/llama-3.1-8b-turbo": "hermes",
     "deepinfra/mistral-small-24b": "hermes",
     "deepinfra/qwen3.8-27b": "hermes",
-    "novita/llama-3.1-8b": "hermes",
-    "novita/glm-4.7-flash": "hermes",
+    # novita/llama-3.1-8b + novita/glm-4.7-flash + novita/kimi-k2.5
+    # left this map 2026-12-01 (registry fix list): disabled on
+    # error-body/probe proof — no serve to pin
     "novita/qwen3.8-flash": "hermes",
     "novita/deepseek-v4-flash-0731": "hermes",
     "novita/qwen3.8-27b": "hermes",
-    "novita/kimi-k2.5": "hermes",
     "novita/glm-4.6": "hermes",
     "huggingface/glm-5.3-flash": "hermes",
     "huggingface/qwen3.8-27b": "hermes",
@@ -1199,7 +1219,13 @@ def test_shadow_simple_chat_can_include_north_mini_code(tmp_path):
                                       "mistral/codestral",
                                       # phase 2 flagged entries
                                       "openrouter/claude-haiku-5.5",
-                                      "novita/kimi-k2.5",
+                                      # novita/kimi-k2.5 retired
+                                      # 2026-12-01 (registry fix list):
+                                      # the entry is DISABLED now, so
+                                      # its pin drops as
+                                      # pin_blocked:disabled (J-1) before
+                                      # the sensitive-exclusion premise
+                                      # this test exercises
                                       "zai/glm-4.6",
                                       "cerebras/qwen-3.8-27b"])
 def test_sensitive_pin_of_excluded_new_entry_never_serves_it(tmp_path,

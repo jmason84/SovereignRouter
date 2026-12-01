@@ -170,15 +170,22 @@ def test_starting_registry_matches_spec_table():
         "nrouter/qwen3-coder-480b-a35b", "nrouter/deepseek-v4.1-flash",
         "nrouter/amazon-nova-lite-v1", "nrouter/llama-3.3-70b-instruct",
     }
+    # 2026-12-01 (registry fix list, owner's order): the OpenRouter
+    # free meta-router is flagged — it rotates over unverifiable free
+    # backends, the exact shape the flag exists for; both private-free
+    # siblings (deepinfra + HF entries) already carry it.
+    fixlist_flagged = {"openrouter/free-router"}
     assert all(not e.spillway_sensitive_excluded
                for e in reg.entries
                if e.provider not in ("siliconflow", "huggingface",
                                       "cerebras", "novita", "mistral")
                and e.id not in phase2_flagged
                and e.id not in v091_flagged
-               and e.id not in nrouter_flagged)
+               and e.id not in nrouter_flagged
+               and e.id not in fixlist_flagged)
     assert all(by_id[i].spillway_sensitive_excluded
-               for i in phase2_flagged | v091_flagged | nrouter_flagged)
+               for i in phase2_flagged | v091_flagged | nrouter_flagged
+               | fixlist_flagged)
 
     # every 2026-11-12 addition is live; nothing remains staged
     assert all(by_id[i].enabled for i in

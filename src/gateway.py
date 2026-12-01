@@ -101,7 +101,7 @@ from classifier import REQUIRED_QUALITY, Classifier
 from clients import ALIASES, ClientPolicy, ClientStore, extract_bearer_key, load_clients
 from governor import EmergencyConfig, Governor
 from pools import (DemotionTracker, classify_failure, classify_hang,
-                   classify_truncated_tool_call, pool_for)
+                   classify_slow, classify_truncated_tool_call, pool_for)
 from quota import AttemptEvent, QuotaStore, UsageEvent
 from registry import FREE_LANES, ModelEntry, Registry, load_registry
 import tiering
@@ -114,7 +114,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
 # a client sends is dropped so provider-specific junk cannot leak across
@@ -705,6 +705,34 @@ STREAM_ABORT_COOLDOWN_S = 600.0
 # time-to-first-token (seconds, incl. queued free tiers), far below
 # the 240-300 s client watchdog it replaces as the first responder.
 TTFT_CUTOFF_S = 40.0
+# v0.13.0 (issue #35 follow-up) slow-response (dribble) cutoff. The
+# TTFT cutoff bounds the wait for the first token, but production on
+# 2026-12-01 showed the complementary shape: an upstream that sends
+# its first token promptly, then generates at a crawl — lines every
+# <60 s, so neither the TTFT cutoff nor the v0.8.2 inter-chunk stall
+# bound ever fires — holding a turn for minutes and landing as a
+# clean 200 (ledger: groq/gpt-oss-120b upstream_ms 305,503;
+# unorouter/gemini-3.5-flash-lite 415,531 ms for 116 output tokens;
+# Hermes p90 upstream latency 303 s across the window). Once a
+# streaming attempt is older than SLOW_RESPONSE_BUDGET_S, its
+# sustained generation rate (estimated tokens produced since the
+# first progress-bearing chunk, chars/4 — the same estimate the
+# stream finalize uses) is judged on every received line: below
+# SLOW_RESPONSE_MIN_RATE_TPS the attempt is aborted and classified
+# ``upstream_slow`` (pools.classify_slow), failing over pre-commit
+# (the tool path is buffered to completion, so it always can) and
+# taking the ADD-06 post-commit abort shape on the text path, like
+# every stream bound. A rate floor — not a total-elapsed cap — is
+# the discriminator: a long generation at a healthy rate (a full
+# 8192-token tool call at 20 tok/s runs ~410 s) is never cut, while
+# the observed dribbles ran at 5.2 and 0.28 tok/s. Defaults: 120 s
+# budget (far above every healthy lane's full-response time for
+# chat-class turns) and 8 tok/s (roughly a third of the slowest
+# healthy free model's observed sustained rate; the dribbles sat
+# well under it). Streaming only: the non-streaming wait is already
+# bounded end-to-end by the TTFT cutoff, so no dribble exists there.
+SLOW_RESPONSE_BUDGET_S = 120.0
+SLOW_RESPONSE_MIN_RATE_TPS = 8.0
 MIN_OUTPUT_TOKENS = 64             # reserve used by the context-fit check
 TOKEN_ESTIMATE_FACTOR = 1.05       # carried from v0.3 (o200k_base x1.05)
 
@@ -783,6 +811,15 @@ class GatewayConfig:
     # streaming and non-streaming upstream paths.
     ttft_cutoff_s: float = float(
         os.environ.get("SOVEREIGN_TTFT_CUTOFF_S", TTFT_CUTOFF_S))
+    # v0.13.0 (issue #35 follow-up): slow-response (dribble) cutoff
+    # on the streaming path — attempt-age budget after which the
+    # sustained generation rate is judged against the floor.
+    slow_response_budget_s: float = float(
+        os.environ.get("SOVEREIGN_SLOW_RESPONSE_BUDGET_S",
+                       SLOW_RESPONSE_BUDGET_S))
+    slow_response_min_rate_tps: float = float(
+        os.environ.get("SOVEREIGN_SLOW_RESPONSE_MIN_RATE_TPS",
+                       SLOW_RESPONSE_MIN_RATE_TPS))
     # v0.10.5 (Job B): hard cap on upstream attempts per turn (all
     # passes together; the 72h census to 2026-11-27 saw depths of 21).
     max_upstream_attempts: int = int(
@@ -2550,7 +2587,10 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                     truncated_tool_call: bool = False,
                     usage: Any = None,
                     hang: bool = False,
-                    hang_elapsed_ms: Optional[float] = None) -> None:
+                    hang_elapsed_ms: Optional[float] = None,
+                    slow: bool = False,
+                    slow_elapsed_ms: Optional[float] = None,
+                    slow_tokens: Optional[int] = None) -> None:
     """Write one attempt to the pool ledger (v0.8.0, aspect E).
 
     Every upstream attempt lands here exactly once: failures are
@@ -2578,6 +2618,13 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
             # and no body, so there is nothing for classify_failure
             # to classify; the hang class is assigned directly.
             failure = classify_hang(entry)
+        elif outcome == "failed" and slow:
+            # v0.13.0 (issue #35 follow-up): the gateway's own
+            # slow-response cutoff aborted this attempt — the
+            # upstream produced tokens, just at a crawl, so there is
+            # no status for classify_failure to classify; the slow
+            # class is assigned directly.
+            failure = classify_slow(entry)
         elif outcome == "failed":
             failure = classify_failure(
                 entry=entry, status=status, body_text=body_text[:2000],
@@ -2611,6 +2658,18 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                 f"(elapsed {hang_elapsed_ms:.0f} ms)"
                 if hang_elapsed_ms is not None else
                 "ttft_timeout: no first token within cutoff")
+        if outcome == "failed" and slow and not err_body:
+            # Same spec shape as the hang row: the slow row carries
+            # the budget, the rate floor and the elapsed ms, plus
+            # the estimated tokens produced before the abort.
+            err_body = (
+                f"slow_response: generation below "
+                f"{app.state.cfg.slow_response_min_rate_tps:.0f} tok/s "
+                f"floor past {app.state.cfg.slow_response_budget_s:.0f}s "
+                f"budget (elapsed {slow_elapsed_ms:.0f} ms, "
+                f"~{slow_tokens} tokens produced)"
+                if slow_elapsed_ms is not None else
+                "slow_response: generation below rate floor past budget")
         app.state.store.record_attempt(AttemptEvent(
             ts=time.time(), client_id=client.id, provider=entry.provider,
             model_id=entry.id, pool_id=pool.id, outcome=outcome,
@@ -3221,6 +3280,15 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
             # a mid-stream transport failure. Hoisted for the same
             # reason as committed.
             ttft_pending = False
+            # v0.13.0 (issue #35 follow-up): True once the in-loop
+            # slow-response check has judged this attempt a dribble —
+            # the handler below reads it to tell a slow abort (first
+            # token arrived, then a crawl) apart from a hang and from
+            # a mid-stream transport failure. Hoisted with the stats
+            # the attempt row carries, for the same reason.
+            slow_pending = False
+            slow_elapsed_ms = 0.0
+            slow_tokens = 0
             try:
                 # v0.12.0 (issue #35): the TTFT bound covers the wait
                 # for response HEADERS too, not just the body reads
@@ -3282,6 +3350,12 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     decided: Optional[str] = None   # None | "text" | "tool"
                     committed = False
                     content_chars = 0
+                    # v0.13.0: generation-progress accounting for the
+                    # slow-response check — progress-bearing chars
+                    # (text content, tool-call name/arguments,
+                    # reasoning) and when the first of them arrived.
+                    progress_chars = 0
+                    first_progress_at: Optional[float] = None
                     saw_content = False
                     usage_data: dict[str, Any] = {}
                     retry_candidate = False
@@ -3348,6 +3422,48 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                         delta = choice.get("delta") or {}
                         is_tool = bool(delta.get("tool_calls"))
                         is_text = isinstance(delta.get("content"), str) and delta["content"] != ""
+                        # v0.13.0 (issue #35 follow-up): generation
+                        # progress accounting + the slow-response
+                        # check. Runs for EVERY data chunk, before the
+                        # tool path's buffering continue, so neither
+                        # path can dribble past it. Progress = chars
+                        # the model actually generated (content,
+                        # tool-call name/arguments, reasoning); the
+                        # rate is estimated tokens (chars/4, the
+                        # finalize path's own estimate) per second
+                        # since the first progress-bearing chunk.
+                        _progress = 0
+                        if isinstance(delta.get("content"), str):
+                            _progress += len(delta["content"])
+                        for _tc in delta.get("tool_calls") or []:
+                            _fn = (_tc or {}).get("function") or {}
+                            if isinstance(_fn.get("name"), str):
+                                _progress += len(_fn["name"])
+                            if isinstance(_fn.get("arguments"), str):
+                                _progress += len(_fn["arguments"])
+                        for _rk in ("reasoning_content", "reasoning"):
+                            if isinstance(delta.get(_rk), str):
+                                _progress += len(delta[_rk])
+                        if _progress:
+                            progress_chars += _progress
+                            if first_progress_at is None:
+                                first_progress_at = time.perf_counter()
+                        if first_progress_at is not None:
+                            _now_pc = time.perf_counter()
+                            _attempt_elapsed = _now_pc - t_u0
+                            if _attempt_elapsed \
+                                    > cfg.slow_response_budget_s:
+                                _gen_elapsed = max(
+                                    0.001, _now_pc - first_progress_at)
+                                _est_tokens = progress_chars // 4
+                                if _est_tokens / _gen_elapsed \
+                                        < cfg.slow_response_min_rate_tps:
+                                    slow_pending = True
+                                    slow_elapsed_ms = \
+                                        _attempt_elapsed * 1000
+                                    slow_tokens = _est_tokens
+                                    raise TimeoutError(
+                                        "slow_response_cutoff")
                         sse_line = f"data: {payload_str}\n\n"
                         if decided is None and is_tool:
                             decided = "tool"
@@ -3500,6 +3616,18 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                 is_hang = isinstance(exc, TimeoutError) \
                     and not isinstance(exc, httpx.TimeoutException) \
                     and ttft_pending
+                # v0.13.0 (issue #35 follow-up): a bare TimeoutError
+                # the in-loop slow-response check raised itself
+                # (slow_pending set) is a dribble — the first token
+                # arrived, then generation crawled below the rate
+                # floor past the budget. Its own failure class, like
+                # the hang; unlike a hang it MAY be committed (the
+                # text path commits at first content), so the commit
+                # guard below decides failover vs typed termination
+                # exactly as it does for a transport drop.
+                is_slow = isinstance(exc, TimeoutError) \
+                    and not isinstance(exc, httpx.TimeoutException) \
+                    and slow_pending
                 # v0.8.0: the attempt is recorded FIRST in this handler —
                 # when the v0.7.0 commit guard merges in, its post-commit
                 # return path must not bypass the ledger write.
@@ -3508,6 +3636,12 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                     outcome="failed", hang=True,
                                     hang_elapsed_ms=elapsed_ms)
                     record.signals.append(f"upstream_hang:{entry.id}")
+                elif is_slow:
+                    _record_attempt(app, record, client, entry,
+                                    outcome="failed", slow=True,
+                                    slow_elapsed_ms=slow_elapsed_ms,
+                                    slow_tokens=slow_tokens)
+                    record.signals.append(f"upstream_slow:{entry.id}")
                 else:
                     _record_attempt(app, record, client, entry,
                                     outcome="failed", transport=True)
@@ -3552,6 +3686,7 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     return
                 skipped.append({"model": entry.id,
                                 "reason": "upstream_hang" if is_hang
+                                else "upstream_slow" if is_slow
                                 else "upstream_unreachable"})
                 if entry.lane in FREE_LANES:
                     free_failures += 1

@@ -49,7 +49,8 @@ def test_imported_entries_ship_disabled():
 
 def test_enabled_set_unchanged_by_import():
     # 98 pre-import entries; 78 enabled after v0.10.3 disabled five dead lanes (was 83 on the Job D tree).
-    assert sum(1 for e in REG.entries if e.enabled) == 78
+    # 2026-12-01 registry fix list disabled eight more dead entries: 70.
+    assert sum(1 for e in REG.entries if e.enabled) == 70
     assert not any(BY_ID[i].enabled for i in IMPORTED)
 
 

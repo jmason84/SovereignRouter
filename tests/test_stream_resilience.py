@@ -210,7 +210,11 @@ def test_first_chunk_timeout_fails_over_before_commit(tmp_path):
     rec = _last_record(app)
     assert rec.status == 200
     assert rec.model != PIN
-    assert {"model": PIN, "reason": "upstream_unreachable"} in rec.skipped
+    # v0.12.0 premise update (issue #35): silence before ANY output is
+    # now the upstream_hang class, not the generic transport skip —
+    # the skip reason changed with the classification; the failover
+    # behaviour this test pins is unchanged.
+    assert {"model": PIN, "reason": "upstream_hang"} in rec.skipped
     assert f"stream_bound_timeout:{PIN}" in rec.signals
 
 

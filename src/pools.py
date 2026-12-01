@@ -126,7 +126,14 @@ FAILURE_CLASSES = ("account_dead", "congested", "transient",
                    # the attempt row by the gateway (the response was
                    # received, so this is not a transport/status class
                    # and classify_failure never returns it).
-                   "truncated_tool_call")
+                   "truncated_tool_call",
+                   # v0.12.0 (issue #35): the upstream accepted the
+                   # request and produced NO first token within the
+                   # gateway's TTFT cutoff — silence, not an error.
+                   # Recorded on the attempt row by the gateway (there
+                   # is no status to classify, so classify_failure
+                   # never returns it; see classify_hang).
+                   "upstream_hang")
 SCOPES = ("model", "pool", "account", "request")
 
 
@@ -214,6 +221,18 @@ def classify_truncated_tool_call(entry: ModelEntry) -> ClassifiedFailure:
     return ClassifiedFailure("truncated_tool_call", "model", entry.id)
 
 
+def classify_hang(entry: ModelEntry) -> ClassifiedFailure:
+    """The v0.12.0 upstream_hang class (issue #35): the upstream
+    accepted the request but produced no first token (streaming) or
+    no response bytes (non-streaming) within the TTFT cutoff, so the
+    gateway aborted the attempt itself. Model scope — one model's
+    wedge implicates neither its pool nor its account — and fed to
+    the demotion tracker exactly the way a model-scope congested
+    failure is, so a repeatedly hanging model cools down instead of
+    being re-picked immediately."""
+    return ClassifiedFailure("upstream_hang", "model", entry.id)
+
+
 # ----------------------------------------------------------------------
 # demotion tracker (observe-only)
 # ----------------------------------------------------------------------
@@ -279,6 +298,10 @@ class DemotionTracker:
             cooldown = _ENTRY_MISSING_COOLDOWN_S
         elif failure.failure_class == "transient":
             cooldown = _TRANSIENT_COOLDOWN_S
+        elif failure.failure_class == "upstream_hang":
+            # v0.12.0 (issue #35): a hang cools the way a model-scope
+            # congestion does — the model base cooldown.
+            cooldown = _BASE_COOLDOWNS["model"]
         elif scope == "pool":
             cooldown = _BASE_COOLDOWNS["pool"]
         else:

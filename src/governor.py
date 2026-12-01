@@ -364,8 +364,10 @@ class Governor:
         three classes an operator must not learn about by accident:
         entry_missing (registry points at models upstreams 404),
         pool-scope congested (a shared free pool is exhausted), and
-        request_fault (upstreams rejecting our request shape). Silent
-        on a clean day — a rollup, not a pager."""
+        request_fault (upstreams rejecting our request shape).
+        v0.12.0 adds a fourth: upstream_hang (upstreams that accepted
+        a request and produced no first token within the TTFT
+        cutoff). Silent on a clean day — a rollup, not a pager."""
         roll = self.store.failure_rollup(now - DAY_S, now + 1)
         parts = []
         if roll["entry_missing_total"]:
@@ -382,6 +384,12 @@ class Governor:
         if roll["request_fault_total"]:
             parts.append(
                 f"{roll['request_fault_total']} request_fault")
+        if roll["upstream_hang_total"]:
+            models = ", ".join(
+                f"{m} ×{n}" for m, n in roll["upstream_hang_models"])
+            parts.append(
+                f"{roll['upstream_hang_total']} upstream_hang "
+                f"({models})")
         if not parts:
             return
         self.store.add_alert(

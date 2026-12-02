@@ -133,7 +133,15 @@ FAILURE_CLASSES = ("account_dead", "congested", "transient",
                    # Recorded on the attempt row by the gateway (there
                    # is no status to classify, so classify_failure
                    # never returns it; see classify_hang).
-                   "upstream_hang")
+                   "upstream_hang",
+                   # v0.13.0 (issue #35 follow-up): the upstream DID
+                   # produce a first token, then generated below the
+                   # gateway's slow-response rate floor past its
+                   # budget — a dribble, not silence. Recorded on the
+                   # attempt row by the gateway (there is no status
+                   # to classify, so classify_failure never returns
+                   # it; see classify_slow).
+                   "upstream_slow")
 SCOPES = ("model", "pool", "account", "request")
 
 
@@ -231,6 +239,19 @@ def classify_hang(entry: ModelEntry) -> ClassifiedFailure:
     failure is, so a repeatedly hanging model cools down instead of
     being re-picked immediately."""
     return ClassifiedFailure("upstream_hang", "model", entry.id)
+
+
+def classify_slow(entry: ModelEntry) -> ClassifiedFailure:
+    """The v0.13.0 upstream_slow class (issue #35 follow-up): the
+    upstream produced a first token inside the TTFT cutoff, then
+    generated so slowly that the attempt crossed the gateway's
+    slow-response budget while its sustained generation rate sat
+    below the rate floor, so the gateway aborted the attempt itself.
+    Model scope — one model's crawl implicates neither its pool nor
+    its account — and fed to the demotion tracker exactly the way a
+    model-scope congested failure is, so a repeatedly dribbling
+    model cools down instead of being re-picked immediately."""
+    return ClassifiedFailure("upstream_slow", "model", entry.id)
 
 
 # ----------------------------------------------------------------------

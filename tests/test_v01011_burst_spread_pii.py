@@ -276,7 +276,7 @@ def _ok(model, body, n):
 
 
 def test_version():
-    assert gateway.VERSION == "0.12.0"  # v0.12.0 (upstream hang cutoff, issue #35) on v0.11.0 quality-first routing, which builds on the v0.10.11 burst-spread/PII release
+    assert gateway.VERSION == "0.13.0"  # v0.13.0 (upstream slow-response cutoff, issue #35 follow-up) on v0.12.0 (upstream hang cutoff, issue #35) on v0.11.0 quality-first routing, which builds on the v0.10.11 burst-spread/PII release
 
 
 @pytest.mark.parametrize("stream", [False, True])

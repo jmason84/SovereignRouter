@@ -367,7 +367,10 @@ class Governor:
         request_fault (upstreams rejecting our request shape).
         v0.12.0 adds a fourth: upstream_hang (upstreams that accepted
         a request and produced no first token within the TTFT
-        cutoff). Silent on a clean day — a rollup, not a pager."""
+        cutoff). v0.13.0 adds a fifth: upstream_slow (upstreams that
+        produced a first token, then generated below the slow-response
+        rate floor past its budget). Silent on a clean day — a
+        rollup, not a pager."""
         roll = self.store.failure_rollup(now - DAY_S, now + 1)
         parts = []
         if roll["entry_missing_total"]:
@@ -389,6 +392,12 @@ class Governor:
                 f"{m} ×{n}" for m, n in roll["upstream_hang_models"])
             parts.append(
                 f"{roll['upstream_hang_total']} upstream_hang "
+                f"({models})")
+        if roll["upstream_slow_total"]:
+            models = ", ".join(
+                f"{m} ×{n}" for m, n in roll["upstream_slow_models"])
+            parts.append(
+                f"{roll['upstream_slow_total']} upstream_slow "
                 f"({models})")
         if not parts:
             return

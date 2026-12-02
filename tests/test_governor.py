@@ -65,14 +65,31 @@ def test_steering_above_target(store):
     assert sum(1 for a in alerts if a["kind"] == "client_above_target") == 1
 
 
-def _seed_day(store: QuotaStore, client: str, days_ago: int, n: int,
-              hi_frac: float, *, lane="paid", usd=0.001, provider="deepinfra"):
-    """Seed `n` usage rows at midday of the day `days_ago` before today
-    (local), `hi_frac` of them at level 4."""
+def _midday_today() -> float:
+    """Today at 12:00 local — a synthetic `now` for day-window tests.
+
+    Seeding "today" relative to the wall clock breaks in the first
+    ~15 minutes after local midnight: the day-0 rows (now - 900s) land
+    in yesterday's window, today's sample falls below the level-mix
+    floor, and test_level_mix_alert fails (seen on main's CI run
+    46775061776, started 00:00:43 UTC, on a tree identical to the PR
+    head that had just passed). Anchoring seeding + evaluation at
+    midday makes these tests independent of when the suite runs."""
     lt = time.localtime()
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 12, 0, 0, 0, 0, -1))
+
+
+def _seed_day(store: QuotaStore, client: str, days_ago: int, n: int,
+              hi_frac: float, *, lane="paid", usd=0.001, provider="deepinfra",
+              now: float = None):
+    """Seed `n` usage rows at midday of the day `days_ago` before today
+    (local), `hi_frac` of them at level 4. `now` anchors "today" (see
+    _midday_today); defaults to the wall clock."""
+    ref = time.time() if now is None else now
+    lt = time.localtime(ref)
     midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
     if days_ago == 0:
-        ts = time.time() - 900  # inside today, safely before `now`
+        ts = ref - 900  # inside today, safely before `now`
     else:
         ts = midnight - days_ago * DAY + 3600
     hi_n = round(n * hi_frac)
@@ -88,10 +105,10 @@ def test_level_mix_alert(store):
     # F-14 (v0.9.1): baseline-relative — 7 baseline days at 50% L4-5,
     # today 250 requests at 90%: share exceeds baseline + 10 points.
     gov = Governor(store)
-    now = time.time()
+    now = _midday_today()
     for back in range(1, 8):
-        _seed_day(store, "hermes", back, 100, 0.50)
-    _seed_day(store, "hermes", 0, 250, 0.90)
+        _seed_day(store, "hermes", back, 100, 0.50, now=now)
+    _seed_day(store, "hermes", 0, 250, 0.90, now=now)
     gov.evaluate_alerts({"hermes": _policy()}, {}, now)
     kinds = [a["kind"] for a in store.alerts_since(now - 3600)]
     assert "level_mix" in kinds
@@ -102,10 +119,10 @@ def test_level_mix_silent_at_baseline(store):
     # operating point) — the pre-v0.9.1 static 40% threshold paged on
     # exactly this; F-14 must not.
     gov = Governor(store)
-    now = time.time()
+    now = _midday_today()
     for back in range(1, 8):
-        _seed_day(store, "hermes", back, 300, 0.78)
-    _seed_day(store, "hermes", 0, 300, 0.80)
+        _seed_day(store, "hermes", back, 300, 0.78, now=now)
+    _seed_day(store, "hermes", 0, 300, 0.80, now=now)
     gov.evaluate_alerts({"hermes": _policy()}, {}, now)
     kinds = [a["kind"] for a in store.alerts_since(now - 3600)]
     assert "level_mix" not in kinds
@@ -115,10 +132,10 @@ def test_level_mix_silent_below_sample_floor(store):
     # 100 requests at 100% L4-5 against a 0% baseline: a real signal
     # in miniature, but below the n >= 200 floor it cannot fire.
     gov = Governor(store)
-    now = time.time()
+    now = _midday_today()
     for back in range(1, 8):
-        _seed_day(store, "hermes", back, 100, 0.0)
-    _seed_day(store, "hermes", 0, 100, 1.0)
+        _seed_day(store, "hermes", back, 100, 0.0, now=now)
+    _seed_day(store, "hermes", 0, 100, 1.0, now=now)
     gov.evaluate_alerts({"hermes": _policy()}, {}, now)
     kinds = [a["kind"] for a in store.alerts_since(now - 3600)]
     assert "level_mix" not in kinds

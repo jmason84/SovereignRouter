@@ -1,0 +1,170 @@
+{
+  "checked_utc": "2026-12-08T06:14:42+00:00",
+  "providers": [
+    {
+      "provider": "mistral",
+      "status": "Catalog returned",
+      "listed": 63,
+      "candidates": {
+        "Authenticated listing": 41
+      }
+    },
+    {
+      "provider": "aion",
+      "status": "Catalog returned",
+      "listed": 6,
+      "candidates": {
+        "Publicly listed": 4
+      }
+    },
+    {
+      "provider": "cerebras",
+      "status": "Catalog returned",
+      "listed": 2,
+      "candidates": {}
+    },
+    {
+      "provider": "cloudflare",
+      "status": "Catalog returned",
+      "listed": 52,
+      "candidates": {
+        "Listing; account scope unverified": 46
+      }
+    },
+    {
+      "provider": "deepinfra",
+      "status": "Catalog returned",
+      "listed": 166,
+      "candidates": {
+        "Publicly listed": 156
+      }
+    },
+    {
+      "provider": "deepseek",
+      "status": "Catalog returned",
+      "listed": 2,
+      "candidates": {
+        "Authenticated listing": 1
+      }
+    },
+    {
+      "provider": "google",
+      "status": "Catalog returned",
+      "listed": 67,
+      "candidates": {
+        "Listing; account scope unverified": 67
+      }
+    },
+    {
+      "provider": "groq",
+      "status": "Catalog returned",
+      "listed": 12,
+      "candidates": {
+        "Authenticated listing": 8
+      }
+    },
+    {
+      "provider": "huggingface",
+      "status": "Catalog returned",
+      "listed": 103,
+      "candidates": {
+        "Publicly listed": 103
+      }
+    },
+    {
+      "provider": "kilo",
+      "status": "Catalog returned",
+      "listed": 470,
+      "candidates": {
+        "Publicly listed": 469
+      }
+    },
+    {
+      "provider": "meta",
+      "status": "Catalog returned",
+      "listed": 10,
+      "candidates": {
+        "Authenticated listing": 7
+      }
+    },
+    {
+      "provider": "novita",
+      "status": "Catalog returned",
+      "listed": 46,
+      "candidates": {
+        "Publicly listed": 42
+      }
+    },
+    {
+      "provider": "nrouter",
+      "status": "HTTP 402",
+      "listed": 0,
+      "candidates": {}
+    },
+    {
+      "provider": "nvidia",
+      "status": "Catalog returned",
+      "listed": 32,
+      "candidates": {
+        "Publicly listed": 28
+      }
+    },
+    {
+      "provider": "ollama",
+      "status": "Catalog returned",
+      "listed": 27,
+      "candidates": {
+        "Publicly listed": 26
+      }
+    },
+    {
+      "provider": "openai",
+      "status": "Catalog returned",
+      "listed": 102,
+      "candidates": {
+        "Authenticated listing": 101
+      }
+    },
+    {
+      "provider": "openrouter",
+      "status": "Catalog returned",
+      "listed": 435,
+      "candidates": {
+        "Publicly listed": 419
+      }
+    },
+    {
+      "provider": "orcarouter",
+      "status": "Catalog returned",
+      "listed": 217,
+      "candidates": {
+        "Publicly listed": 213,
+        "Authenticated listing": 1
+      }
+    },
+    {
+      "provider": "siliconflow",
+      "status": "Catalog returned",
+      "listed": 79,
+      "candidates": {
+        "Authenticated listing": 74
+      }
+    },
+    {
+      "provider": "unorouter",
+      "status": "Catalog returned",
+      "listed": 315,
+      "candidates": {
+        "Publicly listed": 312
+      }
+    },
+    {
+      "provider": "zai",
+      "status": "Catalog returned",
+      "listed": 13,
+      "candidates": {
+        "Authenticated listing": 10
+      }
+    }
+  ]
+}

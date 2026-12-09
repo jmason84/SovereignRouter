@@ -1,0 +1,99 @@
+services:
+  console:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    container_name: sovereign-router-console
+    user: "0:0"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: "America/Denver"
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/login',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    ports: ["192.168.0.166:6086:8080"]
+    volumes:
+      - console-data:/data
+      - discovery-output:/discovery:ro
+      - keywriter-socket:/run/keywriter:ro
+      - /root/sovereign-router-v05/state/registry.json:/inventory/registry.json:ro
+      - /root/sovereign-router-v05/state/clients.json:/inventory/clients.json:ro
+    tmpfs: ["/tmp:mode=1777"]
+    working_dir: /console
+    entrypoint: ["uvicorn","router_ui:app","--host","0.0.0.0","--port","8080","--no-proxy-headers","--no-access-log"]
+  # The only part of this stack that mounts the provider keys read-write.
+  # No TCP listener; its one network is internal and used to call /admin/reload.
+  keywriter-init:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    healthcheck: {disable: true}
+    entrypoint: ["python","-c","import os; os.chown('/run/keywriter',10001,10001)"]
+    volumes: ["keywriter-socket:/run/keywriter"]
+  keywriter:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    container_name: sovereign-router-keywriter
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      keywriter-init: {condition: service_completed_successfully}
+    entrypoint: ["python","/console/keywriter.py"]
+    healthcheck:
+      test: ["CMD","python","/console/keywriter.py","ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - /root/sovereign-router-v05/secrets:/keys
+      - keywriter-socket:/run/keywriter
+    networks: [router-internal]
+  discovery-init:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    healthcheck: {disable: true}
+    entrypoint: ["python","-c","import os; os.chown('/out',10001,10001)"]
+    volumes: ["discovery-output:/out"]
+  discovery:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck: {disable: true}
+    depends_on:
+      discovery-init: {condition: service_completed_successfully}
+    entrypoint: ["python","/console/discovery.py"]
+    volumes:
+      - /root/sovereign-router-v05/secrets:/run/provider-keys:ro
+      - /root/sovereign-router-v05/state/registry.json:/inventory/registry.json:ro
+      - discovery-output:/out
+
+networks:
+  router-internal:
+    name: sovereign-v05-internal
+    external: true
+
+volumes:
+  console-data: {}
+  discovery-output: {}
+  keywriter-socket: {}

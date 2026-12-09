@@ -502,8 +502,8 @@ async def change_password(req:Request):
     session_id,_,fields=signed
     failed=password_problem(confirm_password(fields.get('password','')),'/settings/password')
     if failed:return failed
-    new=fields.get('new','').strip()
-    if len(new)<12 or new!=fields.get('again','').strip():
+    new=fields.get('new','')
+    if len(new)<12 or new!=fields.get('again',''):
         return page('Not changed',nav()+'<p>The new password must be 12 characters or more and typed the same twice.</p><p><a href=/settings/password>Back</a></p>',400)
     salt=os.urandom(16)
     db.execute("UPDATE account SET salt=?,digest=? WHERE id=1",(salt,digest(new,salt)))
@@ -523,7 +523,8 @@ def request_cost(m,input_tokens,output_tokens,cached_tokens):
 
 def money(value):
     if value==0:return '$0'
-    return f'${value:,.2f}' if value>=1 else f'${value:.6f}'
+    if value>=1:return f'${value:,.2f}'
+    return f'${value:.4f}' if value>=0.01 else f'${value:.6f}'
 
 @app.get('/pricing')
 async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int=4000,output_tokens:int=1000,cached_tokens:int=0,requests:int=1000):

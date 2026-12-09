@@ -1,6 +1,7 @@
 services:
   console:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    pull_policy: never
     container_name: sovereign-router-console
     user: "0:0"
     restart: unless-stopped
@@ -28,7 +29,8 @@ services:
   # The only part of this stack that mounts the provider keys read-write.
   # No TCP listener; its one network is internal and used to call /admin/reload.
   keywriter-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    pull_policy: never
     network_mode: none
     user: "0:0"
     read_only: true
@@ -39,7 +41,8 @@ services:
     entrypoint: ["python","-c","import os; os.chown('/run/keywriter',10001,10001)"]
     volumes: ["keywriter-socket:/run/keywriter"]
   keywriter:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    pull_policy: never
     container_name: sovereign-router-keywriter
     user: "10001:10001"
     restart: unless-stopped
@@ -63,7 +66,8 @@ services:
       - keywriter-socket:/run/keywriter
     networks: [router-internal]
   discovery-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    pull_policy: never
     network_mode: none
     user: "0:0"
     read_only: true
@@ -74,7 +78,8 @@ services:
     entrypoint: ["python","-c","import os; os.chown('/out',10001,10001)"]
     volumes: ["discovery-output:/out"]
   discovery:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:IMAGE_TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    pull_policy: never
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]

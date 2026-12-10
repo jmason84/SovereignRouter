@@ -35,6 +35,8 @@ def console(monkeypatch, tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("UI_DATA", str(data))
     monkeypatch.setenv("KEY_SOCKET", sock)
+    monkeypatch.setenv("KEEPER_DATA", str(data))
+    monkeypatch.setenv("KEEPER_APPROVALS", str(data / "approvals.json"))
     sys.modules.pop("router_ui", None)
     import router_ui
     registry = json.loads((ROOT / "src" / "registry.json").read_text())
@@ -189,3 +191,19 @@ def test_review_page_with_saved_discovery_data(console, monkeypatch):
     assert reply.status_code == 200 and "Not yet configured" in reply.text
     assert "codestral-embed" not in reply.text
     assert "codestral-embed" in client.get("/review?provider=mistral&kind=embedding").text
+
+
+def test_paid_approval_needs_password_and_a_queued_model(console):
+    _, client, _, data = console
+    assert client.get("/approvals", follow_redirects=False).status_code == 303
+    (data / "queue.json").write_text(json.dumps([{"key": "openrouter|v/m", "provider": "openrouter", "model": "v/m",
+                                                  "input": 1.0, "output": 2.0, "context": 8000, "test_usd": 0.1}]))
+    csrf = sign_in(client)
+    assert "v/m" in client.get("/approvals").text
+    wrong = post(client, "/approvals", {"csrf": csrf, "m0": "openrouter|v/m", "password": "nope-nope-nope"})
+    assert wrong.status_code == 401 and not (data / "approvals.json").exists()
+    assert post(client, "/approvals", {"csrf": csrf, "m0": "other|thing", "password": PASSWORD}).status_code == 400
+    assert post(client, "/approvals", {"csrf": csrf, "m0": "openrouter|v/m", "password": PASSWORD}).status_code == 200
+    saved = data / "approvals.json"
+    assert [a["key"] for a in json.loads(saved.read_text())] == ["openrouter|v/m"]
+    assert stat.S_IMODE(saved.stat().st_mode) == 0o644

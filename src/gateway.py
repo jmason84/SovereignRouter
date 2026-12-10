@@ -86,6 +86,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -114,7 +115,8 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
+log = logging.getLogger("sovereign.gateway")
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
 # a client sends is dropped so provider-specific junk cannot leak across
@@ -780,6 +782,7 @@ class GatewayConfig:
     state_dir: Path = Path(os.environ.get("SOVEREIGN_STATE_DIR", "./state"))
     registry_path: Optional[Path] = None      # default: state/registry.json or bundled
     clients_path: Optional[Path] = None       # default: state/clients.json
+    registry_watch_seconds: float = 15.0
     sidecar_url: Optional[str] = os.environ.get("SOVEREIGN_SIDECAR_URL") or None
     # Sensitivity scan: Phase 0 log-only trial is available via this flag;
     # default False = matches change routing (post-Phase-0 behaviour).
@@ -1208,6 +1211,14 @@ def note_stream_abort(app: FastAPI, entry: ModelEntry) -> None:
         pass
 
 
+def _file_stamp(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
 def create_app(config: Optional[GatewayConfig] = None,
                upstream_transport: Optional[httpx.BaseTransport] = None,
                sidecar_transport: Optional[httpx.BaseTransport] = None) -> FastAPI:
@@ -1238,6 +1249,27 @@ def create_app(config: Optional[GatewayConfig] = None,
     app = FastAPI(title="Sovereign Router", version=VERSION)
     app.state.cfg = cfg
     app.state.registry = registry
+    # v0.14.0: the model keeper rewrites the registry file; pick the change
+    # up without a restart. A file that does not load keeps the old one.
+    watched = {"stamp": _file_stamp(cfg.resolved_registry_path()), "next": 0.0}
+
+    def refresh_registry() -> None:
+        now = time.monotonic()
+        if now < watched["next"]:
+            return
+        watched["next"] = now + cfg.registry_watch_seconds
+        path = cfg.resolved_registry_path()
+        stamp = _file_stamp(path)
+        if stamp is None or stamp == watched["stamp"]:
+            return
+        try:
+            app.state.registry = load_registry(path)
+        except Exception as exc:  # half-written or invalid: try again later
+            log.warning("registry change not loaded: %s", type(exc).__name__)
+            return
+        watched["stamp"] = stamp
+        log.info("registry reloaded: %d models", len(app.state.registry.entries))
+
     app.state.clients = clients
     app.state.store = store
     app.state.governor = governor
@@ -1311,6 +1343,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                 # must not relax it. Non-sensitive requests never see
                 # this branch; the entry keeps its cost-order place.
                 skip("sensitive_spillway_excluded"); continue
+            if entry.public_data_only and data_class != "public":
+                skip("public_data_only"); continue
             if premium_only and entry.lane != "premium":
                 # Explicit premium request (alias): only the premium lane
                 # may serve it — falling back to a paid model would
@@ -1687,6 +1721,8 @@ def create_app(config: Optional[GatewayConfig] = None,
         Returns the build_candidates-style skip reason, or None."""
         if not entry.enabled:
             return "disabled"
+        if entry.public_data_only and data_class != "public":
+            return "public_data_only"
         if data_class == "sensitive":
             if entry.spillway_sensitive_excluded:
                 return "sensitive_spillway_excluded"
@@ -1844,6 +1880,7 @@ def create_app(config: Optional[GatewayConfig] = None,
 
     @app.get("/v1/models")
     async def models() -> dict[str, Any]:
+        refresh_registry()
         data = [{"id": alias, "object": "model", "owned_by": "sovereign-router"}
                 for alias in ALIASES]
         data += [{"id": e.id, "object": "model", "owned_by": e.provider}
@@ -1979,6 +2016,7 @@ def create_app(config: Optional[GatewayConfig] = None,
     # ------------------------------------------------------------------
     @app.post("/v1/shadow")
     async def shadow(request: Request) -> Any:
+        refresh_registry()
         client = auth_client(request)
         if client is None:
             return _err(401, "invalid API key", "authentication_error")
@@ -2168,6 +2206,7 @@ def create_app(config: Optional[GatewayConfig] = None,
     # ------------------------------------------------------------------
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Any:
+        refresh_registry()
         t_start = time.perf_counter()
         client = auth_client(request)
         if client is None:

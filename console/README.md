@@ -25,3 +25,26 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
    Volumes are unchanged.
 
 Tests: `python -m pytest tests/test_console.py`.
+
+## Model keeper (added 2026-12-09, owner go)
+
+`keeper.py` runs daily at 03:20 (America/Denver), and once at start if the day's
+run has not happened:
+
+1. Scans every provider (`discovery.py`).
+2. Re-tests enabled routes expiring within 7 days. Paid re-tests stop at about
+   $1 a day. Hand-set chat/code/reasoning scores are not overwritten; the new
+   measurements are shown on the New models page.
+3. Tests up to 12 new free models. One that scores chat 3 or better is added to
+   `public-only-free` with `public_data_only` (gateway v0.14.0), so it never
+   receives internal or sensitive requests.
+4. Lists paid models on the New models page. Ticked models (console password
+   required) are tested and added to `paid`, excluded from sensitive traffic.
+
+It writes the live registry in place (backups in the `keeper-data` volume) and
+the gateway picks the change up within seconds. `src/registry.json` in this
+repository is therefore a starting set, not the live list. Model-written code is
+graded by `grader.py` in a container with no network, keys or router files.
+
+Stop it with `docker stop sovereign-router-keeper`; the router keeps running.
+Switch an automatically added model off by setting `"enabled": false`.

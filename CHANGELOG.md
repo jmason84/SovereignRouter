@@ -7,6 +7,12 @@ reports its version at `GET /health` (`version` field) and in the
 `X-Sovereign-*` response metadata. The routing *policy* history lives in
 `docs/ROUTING-PRINCIPLES.md`; incident detail in `docs/incidents/`.
 
+## v0.14.0 (2026-12-09)
+
+- `public_data_only` registry flag: the route serves only `data_class=public` requests, pinned or not.
+- The gateway reloads the registry when the file changes.
+- Model keeper, grader and New models page in the console (see console/README.md).
+
 ## [Unreleased]
 
 ### Added — v0.13.0 upstream slow-response (dribble) cutoff (2026-12-01; gateway VERSION 0.13.0)

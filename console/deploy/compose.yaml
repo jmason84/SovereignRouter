@@ -1,6 +1,6 @@
 services:
   console:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
     pull_policy: never
     container_name: sovereign-router-console
     user: "0:0"
@@ -23,13 +23,15 @@ services:
       - keywriter-socket:/run/keywriter:ro
       - /root/sovereign-router-v05/state/registry.json:/inventory/registry.json:ro
       - /root/sovereign-router-v05/state/clients.json:/inventory/clients.json:ro
+      - keeper-data:/keeper:ro
+      - keeper-requests:/requests
     tmpfs: ["/tmp:mode=1777"]
     working_dir: /console
     entrypoint: ["uvicorn","router_ui:app","--host","0.0.0.0","--port","8080","--no-proxy-headers","--no-access-log"]
   # The only part of this stack that mounts the provider keys read-write.
   # No TCP listener; its one network is internal and used to call /admin/reload.
   keywriter-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
     pull_policy: never
     network_mode: none
     user: "0:0"
@@ -41,7 +43,7 @@ services:
     entrypoint: ["python","-c","import os; os.chown('/run/keywriter',10001,10001)"]
     volumes: ["keywriter-socket:/run/keywriter"]
   keywriter:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
     pull_policy: never
     container_name: sovereign-router-keywriter
     user: "10001:10001"
@@ -65,8 +67,10 @@ services:
       - /root/sovereign-router-v05/secrets:/keys
       - keywriter-socket:/run/keywriter
     networks: [router-internal]
-  discovery-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+  # Daily provider scan, tests and registry upkeep (keeper.py). It reads the
+  # provider keys and writes the one registry file; nothing else on the router.
+  keeper-init:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
     pull_policy: never
     network_mode: none
     user: "0:0"
@@ -75,23 +79,65 @@ services:
     cap_add: [CHOWN]
     security_opt: [no-new-privileges:true]
     healthcheck: {disable: true}
-    entrypoint: ["python","-c","import os; os.chown('/out',10001,10001)"]
-    volumes: ["discovery-output:/out"]
-  discovery:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:26c39a9}
+    entrypoint: ["python","-c","import os; [os.chown(p,10001,10001) for p in ('/out','/keeper','/grade-in')]; os.chown('/grade-out',65534,65534)"]
+    volumes:
+      - discovery-output:/out
+      - keeper-data:/keeper
+      - grade-in:/grade-in
+      - grade-out:/grade-out
+  keeper:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
     pull_policy: never
+    container_name: sovereign-router-keeper
     user: "10001:10001"
+    restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    healthcheck: {disable: true}
+    mem_limit: 768m
+    pids_limit: 128
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      TZ: "America/Denver"
     depends_on:
-      discovery-init: {condition: service_completed_successfully}
-    entrypoint: ["python","/console/discovery.py"]
+      keeper-init: {condition: service_completed_successfully}
+    working_dir: /console
+    entrypoint: ["python","/console/keeper.py"]
+    healthcheck: {disable: true}
+    tmpfs: ["/tmp:mode=1777,size=256m"]
     volumes:
       - /root/sovereign-router-v05/secrets:/run/provider-keys:ro
-      - /root/sovereign-router-v05/state/registry.json:/inventory/registry.json:ro
+      - /root/sovereign-router-v05/state/registry.json:/inventory/registry.json
       - discovery-output:/out
+      - keeper-data:/keeper
+      - keeper-requests:/requests:ro
+      - grade-in:/grade-in
+      - grade-out:/grade-out:ro
+  # Runs model-written code to grade it: no network, no keys, no router files.
+  grader:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    pull_policy: never
+    container_name: sovereign-router-grader
+    network_mode: none
+    user: "65534:65534"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      keeper-init: {condition: service_completed_successfully}
+    working_dir: /console
+    entrypoint: ["python","/console/grader.py"]
+    healthcheck: {disable: true}
+    tmpfs: ["/tmp:mode=1777,size=64m"]
+    volumes:
+      - grade-in:/grade-in:ro
+      - grade-out:/grade-out
 
 networks:
   router-internal:
@@ -102,3 +148,7 @@ volumes:
   console-data: {}
   discovery-output: {}
   keywriter-socket: {}
+  keeper-data: {}
+  keeper-requests: {}
+  grade-in: {}
+  grade-out: {}

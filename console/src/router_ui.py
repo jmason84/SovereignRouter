@@ -19,6 +19,8 @@ from urllib.parse import parse_qs
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 
+from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind
+
 os.umask(0o077)
 data = Path(os.environ.get("UI_DATA", "/data"))
 # All access is from the one event loop thread, which need not be the importing one.
@@ -146,7 +148,7 @@ from urllib.error import HTTPError, URLError
 import asyncio
 
 def nav():
-    return '<nav aria-label="Main">'+''.join(f'<a href="{url}">{label}</a>' for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/models','Models'),('/pricing','Pricing'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
+    return '<nav aria-label="Main">'+''.join(f'<a href="{url}">{label}</a>' for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
 
 def escape(value):
     return html.escape(str(value),quote=True)
@@ -175,13 +177,7 @@ catalog_cache = {}
 def public_catalog():
     if catalog_cache.get('until',0)>time.monotonic():
         return catalog_cache['data']
-    request=urllib.request.Request('https://models.dev/api.json',headers={'User-Agent':'SovereignRouter-Console/1.0'})
-    with urllib.request.urlopen(request,timeout=8) as response:
-        payload=response.read(32*1024*1024+1)
-    if len(payload)>32*1024*1024:
-        raise ValueError("Catalog too large")
-    catalog=json.loads(payload)
-    if not isinstance(catalog,dict):raise ValueError("Invalid catalog")
+    catalog=fetch_catalog()
     catalog_cache.update(data=catalog,until=time.monotonic()+3600)
     return catalog
 
@@ -265,31 +261,6 @@ async def clients_screen(req:Request):
 async def observability(req:Request):
     if not private(req):return signin()
     return page('Observability',nav()+'<p><a href="https://grafana.launchcollective.org/">Open Grafana dashboards</a></p>')
-
-CATALOG_NAMES={'cloudflare':'cloudflare-workers-ai','novita':'novita-ai','ollama':'ollama-cloud'}
-KINDS=('chat','embedding','rerank','moderation','ocr','speech','image or video')
-KIND_WORDS=(
-    ('rerank',('rerank',)),
-    ('embedding',('embed','/bge-','/e5-','gte-')),
-    ('moderation',('moderation','guard','safety','-pii')),
-    ('ocr',('ocr',)),
-    ('speech',('tts','whisper','transcribe','speech','voxtral','orpheus','cosyvoice','audio','realtime')),
-    ('image or video',('image','flux','diffusion','sdxl','dall-e','sora','veo-','imagen','video','wan2')),
-)
-
-def model_kind(ident,capabilities,card):
-    """A sorting aid, not a verdict: provider flags first, then catalog, then the name."""
-    if capabilities:
-        if capabilities.get('completion_chat'):return 'chat'
-        for flag,kind in (('embedding','embedding'),('moderation','moderation'),('classification','moderation'),('ocr','ocr'),('audio','speech'),('audio_speech','speech'),('audio_transcription','speech')):
-            if capabilities.get(flag):return kind
-    name='/'+ident.casefold()
-    for kind,words in KIND_WORDS:
-        if any(word in name for word in words):return kind
-    output=card.get('modalities',{}).get('output',[])
-    if output and 'text' not in output:
-        return 'speech' if 'audio' in output else 'image or video'
-    return 'chat'
 
 def merge_aliases(models):
     """One row per model: ids that name each other as aliases are the same model."""
@@ -557,3 +528,72 @@ async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int
         summary='<p>No enabled route meets those settings.</p>'
     caveat='<p><small>Token prices only, from the registry. Free routes also have provider rate limits. Only tooling and long-context scores have tests behind them so far.</small></p>'
     return page('Pricing',nav()+f'<form><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows))
+
+# ---------------------------------------------------------------- new models
+# The keeper (keeper.py) does the scanning, testing and registry writes. The
+# console shows what it did and records which paid models were approved.
+KEEPER_DATA=Path(os.environ.get('KEEPER_DATA','/keeper'))
+APPROVALS=Path(os.environ.get('KEEPER_APPROVALS','/requests/approvals.json'))
+QUEUE_PAGE=25
+
+def keeper_file(path,default):
+    try:return json.loads(Path(path).read_text())
+    except (OSError,ValueError):return default
+
+def run_summary(title,report):
+    if not report:return f'<h2>{title}</h2><p>No run yet.</p>'
+    when=time.strftime('%Y-%m-%d %H:%M',time.localtime(report['started']))
+    state='finished' if report.get('finished') else 'still running'
+    outcomes=(('added','Switched on'),('renewed','Re-tested, renewed'),('not_renewed','Re-test inconclusive'),
+              ('rejected','Failed the tests'),('inconclusive','Too few answers'),('unreachable','Did not answer'),
+              ('deferred','Waiting'),('errors','Error'))
+    rows=[(r['id'],label,r.get('tooling','—'),r.get('chat','—'),r.get('code','—'),r.get('reasoning','—'),
+           r.get('why') or r.get('unreachable') or r.get('error') or '')
+          for name,label in outcomes for r in report.get(name,[])]
+    counts=', '.join(f'{len(report.get(name,[]))} {label.lower()}' for name,label in outcomes if report.get(name)) or 'nothing to do yet'
+    return (f'<h2>{title}</h2><p>Started {when}, {state}: {escape(counts)}. Paid test spend about ${report.get("spent",0):.2f}.</p>'
+            +(table(['Model','Result','Tools','Chat','Code','Reasoning','Note'],rows) if rows else ''))
+
+@app.get('/approvals')
+async def approvals_screen(req:Request,q:str=''):
+    row=private(req)
+    if not row:return signin()
+    queue=keeper_file(KEEPER_DATA/'queue.json',[])
+    asked={a['key'] for a in keeper_file(APPROVALS,[])}
+    shown=[c for c in queue if q.casefold() in c['key'].casefold() and c['key'] not in asked]
+    boxes=''.join(f'<tr><td><input type=checkbox name=m{i} value="{escape(c["key"])}" aria-label="Approve {escape(c["model"])}"></td>'
+        f'<td>{escape(c["provider"])}</td><td>{escape(c["model"])}</td><td>{money(c["input"])}</td><td>{money(c["output"])}</td>'
+        f'<td>{escape(c.get("context") or "—")}</td><td>{money(c["test_usd"])}</td></tr>' for i,c in enumerate(shown[:QUEUE_PAGE]))
+    search=f'<form><label>Search paid models<input name=q value="{escape(q)}"></label><button>Search</button></form>'
+    if boxes:
+        choose=(f'<form method=post action=/approvals>{hidden(row[0])}<div class=scroll><table><thead><tr><th>Approve</th><th>Provider</th><th>Model</th>'
+            f'<th>Input $/1M</th><th>Output $/1M</th><th>Context</th><th>Test cost, about</th></tr></thead><tbody>{boxes}</tbody></table></div>'
+            f'{PASSWORD_FIELD}<button>Test and add the ticked models</button></form>')
+    else:
+        choose='<p>No paid models are waiting.</p>'
+    intro=('<p>Free models are tested and switched on automatically, for public requests only. Paid models wait here. '
+           'An approved model is tested (that costs money) and switched on if it passes. It serves ordinary requests, '
+           'but not sensitive ones.</p>')
+    paid=(f'<h2>Paid models</h2><p>{len(shown)} waiting, cheapest first, showing {min(len(shown),QUEUE_PAGE)}. '
+          f'{len(asked)} approved so far.</p>')
+    return page('New models',nav()+intro+run_summary('Last daily run',keeper_file(KEEPER_DATA/'last-run.json',None))
+        +run_summary('Last approved batch',keeper_file(KEEPER_DATA/'last-approved.json',None))+paid+search+choose)
+
+@app.post('/approvals')
+async def approve_models(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    fields=signed[2]
+    failed=password_problem(confirm_password(fields.get('password','')),'/approvals')
+    if failed:return failed
+    known={c['key'] for c in keeper_file(KEEPER_DATA/'queue.json',[])}
+    chosen=[v for k,v in fields.items() if k.startswith('m') and v in known][:QUEUE_PAGE]
+    back='<p><a href=/approvals>Back to new models</a></p>'
+    if not chosen:return page('Nothing approved',nav()+'<p>Tick at least one model.</p>'+back,400)
+    now=int(time.time())
+    kept=[a for a in keeper_file(APPROVALS,[]) if a['key'] not in chosen]
+    temporary=APPROVALS.with_suffix('.tmp')
+    temporary.write_text(json.dumps(kept+[{'key':k,'at':now} for k in chosen]))
+    temporary.chmod(0o644)  # the keeper runs as another user and only reads
+    os.replace(temporary,APPROVALS)
+    return page('Approved',nav()+f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'+back)

@@ -207,3 +207,23 @@ def test_paid_approval_needs_password_and_a_queued_model(console):
     saved = data / "approvals.json"
     assert [a["key"] for a in json.loads(saved.read_text())] == ["openrouter|v/m"]
     assert stat.S_IMODE(saved.stat().st_mode) == 0o644
+
+
+def test_policy_preview_apply_and_rollback(console, monkeypatch):
+    ui, client, _, data = console
+    monkeypatch.setenv("OPERATOR_POLICY_DB", str(data / "policy.sqlite"))
+    monkeypatch.setattr(ui, "inventory", lambda name: [{"id": "hermes" if name == "clients" else "demo"}])
+    assert client.get("/policy", follow_redirects=False).status_code == 303
+    sign_in(client)
+    body = client.get("/policy").text
+    csrf = re.search(r'name=csrf value="([^"]+)', body)[1]
+    fields = dict(csrf=csrf, action="warning", base="0", client="hermes", amount="2.50")
+    assert "USD 2.50" in post(client, "/policy/preview", fields).text
+    assert ui.operator_policy.current()[0] == 0
+    assert post(client, "/policy/apply", dict(fields, csrf="bad")).status_code == 403
+    assert post(client, "/policy/apply", dict(fields, password=PASSWORD)).status_code == 303
+    assert ui.operator_policy.current()[1]["warnings"] == {"hermes": 2.5}
+    assert post(client, "/policy/apply", dict(fields, password=PASSWORD)).status_code == 400
+    assert post(client, "/policy/apply", dict(csrf=csrf, action="rollback", base=1, restore=0,
+                                              password=PASSWORD)).status_code == 303
+    assert ui.operator_policy.current()[1]["warnings"] == {}

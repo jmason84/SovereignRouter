@@ -225,6 +225,13 @@ class Governor:
         # alert figures and, if an alert still fires, annotated.
         ceiling_note = actuals0 > month0
 
+        from operator_policy import effective
+        for client_id, threshold in effective()["warnings"].items():
+            if client_id in clients and self.client_spent_today(client_id, now) >= threshold:
+                self.store.add_alert("operator_cost_warning", client_id,
+                                     f"operator_cost_warning:{client_id}:{day0}",
+                                     f"Client {client_id} reached its daily USD warning of ${threshold:.2f}.", now)
+
         # --- per-client: level mix, premium alerts ----------------------
         for client_id, policy in clients.items():
             total, hi = self.store.level_mix(client_id, day0, now + 1)

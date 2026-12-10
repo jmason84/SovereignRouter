@@ -30,6 +30,8 @@ The router exists so that no single provider's failure — a dead API key, an ex
 
 10. **Change discipline.** Snapshot and backup first, tests green, deploy, then verify end-to-end *through the router itself* and loop until clean. Provider keys are mode-600 files on VM103 owned by the gateway's uid (10001:10001); raw keys — provider or client — never enter this repository. Client identity is a key hash in `clients.json`; `src/clients.example.json` mirrors its shape with placeholder hashes.
 
+11. **Failing models step aside** (owner ruling J-2, 2026-12-09; v0.15.0). A model, shared pool or provider that is erroring rests and is tried after healthy ones, then probed and restored on success. It is never removed from the list, errors alone never push a request to premium, and an explicit pin still wins. See `docs/FAILOVER.md`.
+
 ## How a request flows
 
 Client key (hash-checked) → sensitivity scan → classifier (level + data class) → sticky-loop check → candidate selection (client's lanes, premium gate, sensitive clearance, per-model rate-limit state) → cheapest first, failing over with every skip reason recorded → output validation, escalating one level if unusable → the governor updates per-client spend vs target, premium counters and the emergency level → one line in `routes.jsonl` (model, lane, level, cost, latency, escalation reasons — never content).

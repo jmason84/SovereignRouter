@@ -99,7 +99,12 @@ POOL_RESET_POLICY: dict[str, str] = {
     "cloudflare-workers-ai": "observed_divergent",
 }
 
-PROBE_INTERVAL_S = 300.0  # min seconds before a demoted scope admits a probe
+PROBE_INTERVAL_S = 300.0  # max seconds before a resting scope admits a probe
+# How long one claimed probe holds its scope closed to other requests. A
+# lease, not a lock: if the probe never reports (client gone, request
+# fault), the next probe is admitted when it lapses.
+PROBE_LEASE_S = 150.0
+FREE_LANE_NAMES = ("private-free", "public-only-free")
 
 
 def _next_utc_midnight(now: float) -> float:
@@ -151,6 +156,9 @@ class ClassifiedFailure:
     scope: str            # model | pool | account | request
     target: str           # entry id | pool id | provider | "-"
     retry_after_s: Optional[float] = None
+    # 402 on a paid route: the credit ran out, which says nothing about
+    # the same provider's free routes.
+    paid_only: bool = False
 
 
 def _retry_after(headers: Any) -> Optional[float]:
@@ -210,7 +218,8 @@ def classify_failure(*, entry: ModelEntry, status: Optional[int],
             # subclassified BEFORE any account-scope reaction.
             return ClassifiedFailure("transient", "model", entry.id,
                                      retry_after_s=retry)
-        return ClassifiedFailure("account_dead", "account", entry.provider)
+        return ClassifiedFailure("account_dead", "account", entry.provider,
+                                 paid_only=entry.lane not in FREE_LANE_NAMES)
     if status == 429:
         if _pool_exhaustion_signal(entry, pool, body_text):
             return ClassifiedFailure("congested", "pool", pool.id,
@@ -255,7 +264,7 @@ def classify_slow(entry: ModelEntry) -> ClassifiedFailure:
 
 
 # ----------------------------------------------------------------------
-# demotion tracker (observe-only)
+# demotion tracker (enforced since v0.15.0, decision J-2)
 # ----------------------------------------------------------------------
 
 _BASE_COOLDOWNS = {"account": 3600.0, "pool": 900.0, "model": 60.0}
@@ -273,14 +282,17 @@ class _ScopeState:
     failures: int = 0
     failure_class: str = ""
     probe_in_flight: bool = False
+    estimated: bool = False   # from the neuron estimate, not an error
+    paid_only: bool = False   # account scope: only paid routes are affected
 
 
 @dataclass
 class DemotionTracker:
-    """Failure memory that computes would_demote annotations.
+    """Failure memory: would_demote annotations and resting scopes.
 
-    OBSERVE-ONLY in v0.8.0: selection never consults this tracker.
-    State is in-memory (a gateway restart forgets demotions — the
+    Since v0.15.0 (J-2, owner ruling 2026-12-09) selection consults
+    ``resting_scope`` and moves resting entries behind the healthy ones;
+    it never removes them. State is in-memory (a gateway restart forgets demotions — the
     durable record is the attempt ledger in the quota store).
     """
 
@@ -307,12 +319,14 @@ class DemotionTracker:
         }
 
     def _demote(self, scope: str, target: str, failure: ClassifiedFailure,
-                now: float) -> dict[str, Any]:
+                now: float, estimated: bool = False) -> dict[str, Any]:
         key = (scope, target)
         st = self._scopes.setdefault(key, _ScopeState())
         was = st.state
         st.failures += 1
         st.failure_class = failure.failure_class
+        st.estimated = estimated
+        st.paid_only = failure.paid_only and (was == "closed" or st.paid_only)
         if failure.failure_class == "account_dead":
             cooldown = _BASE_COOLDOWNS["account"]
         elif failure.failure_class == "entry_missing":
@@ -369,7 +383,8 @@ class DemotionTracker:
                 if existing is None or existing.state == "closed":
                     pseudo = ClassifiedFailure("congested", "pool", pool.id)
                     annotations.append(
-                        self._demote("pool", pool.id, pseudo, now))
+                        self._demote("pool", pool.id, pseudo, now,
+                                     estimated=True))
 
         if failure is None:
             # A serve is a successful probe for every demoted scope the
@@ -377,6 +392,9 @@ class DemotionTracker:
             for key in (("model", entry.id), ("pool", pool.id),
                         ("account", entry.provider)):
                 st = self._scopes.get(key)
+                if st is not None and st.paid_only \
+                        and entry.lane in FREE_LANE_NAMES:
+                    continue  # a free serve proves nothing about credit
                 if st is not None and st.state in ("demoted", "half_open"):
                     st.state = "closed"
                     st.failures = 0
@@ -413,6 +431,40 @@ class DemotionTracker:
             st.probe_in_flight = True
             return True
         return False
+
+    def _enforceable(self, entry: ModelEntry):
+        """The (scope, state) pairs that can keep ``entry`` out of the
+        front of the queue. Left out: the neuron *estimate* (no error was
+        seen), truncated tool calls (the model answered; the budget cut
+        it) and paid-credit failures for free routes."""
+        for scope, target in (("account", entry.provider),
+                              ("pool", pool_for(entry).id),
+                              ("model", entry.id)):
+            st = self._scopes.get((scope, target))
+            if st is None or st.state == "closed" or st.estimated:
+                continue
+            if st.failure_class == "truncated_tool_call":
+                continue
+            if st.paid_only and entry.lane in FREE_LANE_NAMES:
+                continue
+            yield scope, st
+
+    def resting_scope(self, entry: ModelEntry, now: float) -> Optional[str]:
+        """The scope ("account" | "pool" | "model") resting this entry,
+        or None when it is healthy or due for its probe."""
+        for scope, st in self._enforceable(entry):
+            if now < st.probe_after:
+                return scope
+        return None
+
+    def claim_probe(self, entry: ModelEntry, now: float) -> None:
+        """Call just before an upstream attempt. If the entry is due for
+        a probe, this request takes it: other requests see the scope
+        resting until the outcome arrives or the lease lapses."""
+        for _scope, st in self._enforceable(entry):
+            if now >= st.probe_after:
+                st.state = "half_open"
+                st.probe_after = now + PROBE_LEASE_S
 
     def would_demote(self, now: float) -> list[dict[str, Any]]:
         """All currently-active would_demote annotations."""

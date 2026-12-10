@@ -1486,6 +1486,12 @@ def create_app(config: Optional[GatewayConfig] = None,
         tool_flagged = app.state.toolstats.flagged() if has_tools \
             else set()
 
+        best_zero_cost_q = max(
+            (_selection_quality(e, task_class, has_tools)
+             for e in candidates if e.lane in FREE_LANES
+             and e.estimate_cost(est_tokens, max_tokens // 2) <= 0),
+            default=99)
+
         def sort_key(e: ModelEntry) -> tuple:
             est_out = max_tokens // 2
             cost = e.estimate_cost(est_tokens, est_out)
@@ -1510,7 +1516,17 @@ def create_app(config: Optional[GatewayConfig] = None,
                 return (0 if e.lane in FREE_LANES else 1,
                         1 if e.id in tool_flagged else 0,
                         cost, quality, latency)
-            return (cost, quality, latency)
+            if e.lane in FREE_LANES and (
+                    cost <= 0 or -quality >= best_zero_cost_q + 2):
+                # Best-free-first (owner directive 2026-12-10): $0 free
+                # entries lead, best quality first. A free-lane entry
+                # that carries a price (Groq: billed, kept in a free
+                # lane for its data posture) only joins that front group
+                # when it is clearly stronger (2+ points) than the best
+                # $0 candidate; a merely comparable $0 entry wins. Such
+                # an entry is ranked one point lower inside the group.
+                return (0, quality + (1 if cost > 0 else 0), cost, latency)
+            return (1, cost, quality, latency)
 
         candidates.sort(key=sort_key)
         if not candidates and cooled:

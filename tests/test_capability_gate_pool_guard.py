@@ -231,3 +231,54 @@ def test_health_reports_gates(tmp_path):
         h = client.get("/health").json()
     assert h["capability_gates"] == {"vision": True}
     assert h["pool_guard"]["mode"] == "shadow"
+
+
+# ----------------------------------------------------------------------
+# best-free-first ordering (priced free-lane entries, e.g. Groq)
+# ----------------------------------------------------------------------
+def _set_quality(app, entry_id, chat_q):
+    import dataclasses
+    reg = app.state.registry
+    for i, e in enumerate(reg.entries):
+        if e.id == entry_id:
+            q = dict(e.quality)
+            q["chat"] = chat_q
+            reg.entries[i] = dataclasses.replace(e, quality=q)
+            return
+    raise AssertionError(entry_id)
+
+
+def _order(app, client):
+    r = _shadow(client, "hermes", chat_body("write a short greeting"))
+    return [(c["model"], c["lane"], c["estimated_cost_usd"], c["quality"])
+            for c in r["candidates"]]
+
+
+def test_priced_free_lane_entry_never_beats_comparable_zero_cost(tmp_path):
+    app, _ = build_recording_app(tmp_path, _ok)
+    with TestClient(app) as client:
+        order = _order(app, client)
+    zero = [q for _, l, c, q in order if l != "paid" and c == 0]
+    priced = [(m, q) for m, l, c, q in order
+              if l not in ("paid", "premium") and c > 0]
+    assert zero and priced, order
+    best_zero = max(zero)
+    names = [m for m, *_ in order]
+    for m, q in priced:
+        first_zero = min(i for i, (mm, l, c, qq) in enumerate(order)
+                         if l not in ("paid", "premium") and c == 0
+                         and qq == best_zero)
+        if q < best_zero + 2:
+            assert names.index(m) > first_zero, (m, order)
+
+
+def test_clearly_stronger_priced_free_entry_leads(tmp_path):
+    app, _ = build_recording_app(tmp_path, _ok)
+    with TestClient(app) as client:
+        base = _order(app, client)
+        zero = [q for _, l, c, q in base if l != "paid" and c == 0]
+        assert zero
+        _set_quality(app, "groq/gpt-oss-120b", min(5, max(zero) + 2))
+        order = _order(app, client)
+    if max(zero) + 2 <= 5:
+        assert order[0][0] == "groq/gpt-oss-120b", order

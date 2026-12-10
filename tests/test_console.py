@@ -227,3 +227,30 @@ def test_policy_preview_apply_and_rollback(console, monkeypatch):
     assert post(client, "/policy/apply", dict(csrf=csrf, action="rollback", base=1, restore=0,
                                               password=PASSWORD)).status_code == 303
     assert ui.operator_policy.current()[1]["warnings"] == {}
+
+
+def test_layout_nav_grouped_and_overview_attention(console):
+    _, client, _, _ = console
+    sign_in(client)
+    home = client.get("/").text
+    assert home.index("<nav") < home.index("<h1>")  # nav lives in the header, above the title
+    for group in ("Monitor", "Routing", "Access"):
+        assert f"<span>{group}</span>" in home
+    assert "Needs attention" in home and "Routes enabled" in home
+
+
+def test_long_tables_page_and_pricing_cards(console):
+    _, client, _, _ = console
+    sign_in(client)
+    first = client.get("/models").text
+    assert "Page 1 of" in first and first.count("<tr>") <= 52
+    second = client.get("/models?p=2").text
+    assert "Page 2 of" in second and "Previous" in second
+    assert "class=cards" in client.get("/pricing").text
+
+
+def test_policy_empty_states(console):
+    _, client, _, _ = console
+    sign_in(client)
+    text = client.get("/policy").text
+    assert "No cost warnings set yet" in text or "<td>" in text

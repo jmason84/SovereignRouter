@@ -12,6 +12,7 @@ import secrets
 import socket
 import sqlite3
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -45,10 +46,14 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 origin = "https://router.launchcollective.org"
 cookie = "__Host-router"
 def page(title, content, status=200):
+    bar=''
+    if content.startswith('<nav'):
+        bar,content=content.split('</nav>',1)
+        bar+='</nav>'
     return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
-<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:1rem max(5vw,1rem);font-weight:700;letter-spacing:.02em}}header small{{margin-left:1rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,4vw,4rem)}}h1{{font-size:clamp(2rem,5vw,3.6rem);letter-spacing:-.045em;line-height:1.1;margin:0 0 1.3rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.3rem;padding:.4rem;border:1px solid var(--line);border-radius:.8rem;margin-bottom:2rem;background:var(--panel)}}nav a{{padding:.45rem .75rem;text-decoration:none;border-radius:.45rem;color:var(--soft)}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}@media(max-width:42rem){{nav{{flex-wrap:nowrap;overflow-x:auto}}nav a{{white-space:nowrap}}header small{{font-size:.8rem}}}}</style>
-<header>Sovereign Router<small>Launch Collective</small></header><main><h1>{title}</h1>{content}</main></html>""",status)
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}@media(max-width:60rem){{header{{position:static}}nav{{flex-wrap:nowrap;overflow-x:auto;width:100%;padding-bottom:.3rem}}.brand small{{font-size:.8rem}}}}</style>
+<header><div class=brand>Sovereign Router<small>Launch Collective</small></div>{bar}</header><main><h1>{title}</h1>{content}</main></html>""",status)
 
 @app.middleware("http")
 async def headers(req, call):
@@ -77,7 +82,7 @@ async def form(req):
 
 @app.get("/login")
 def login_form():
-    return page("Sovereign Router",'<form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Sign in</button></form>')
+    return page("Sign in",'<div class=login><form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Sign in</button></form></div>')
 
 @app.post("/login")
 async def login(req:Request):
@@ -130,7 +135,7 @@ async def dashboard(req:Request):
         content=await asyncio.to_thread(metrics)
     except (OSError, ValueError):
         content="<p>Router metrics temporarily unavailable.</p>"
-    return page("Router dashboard",nav("/")+content+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
+    return page("Router dashboard",nav("/")+content+attention()+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
 
 @app.post("/logout")
 async def logout(req:Request):
@@ -147,6 +152,20 @@ from collections import Counter
 from urllib.error import HTTPError, URLError
 import asyncio
 
+def attention():
+    """Cards for things that need the operator. Each card links to where to act."""
+    today=time.strftime('%Y-%m-%d')
+    try:models=inventory('registry')
+    except (OSError,ValueError,KeyError):models=[]
+    enabled=[m for m in models if m.get('enabled',True)]
+    stale=[m for m in enabled if m.get('verified_until') and m['verified_until']<today]
+    asked={a['key'] for a in keeper_file(APPROVALS,[])}
+    waiting=[c for c in keeper_file(KEEPER_DATA/'queue.json',[]) if c['key'] not in asked]
+    cards=[('/approvals',len(waiting),'Paid models awaiting approval','Review and approve them for testing.'),
+           ('/models',len(stale),'Routes past their verified-until date','These are skipped by routing until re-tested.'),
+           ('/models',f'{len(enabled)} of {len(models)}','Routes enabled','Browse every route and its price.')]
+    return '<h2>Needs attention</h2><div class=cards>'+''.join(f'<a href="{u}"><b>{n}</b>{t}<br><span>{d}</span></a>' for u,n,t,d in cards)+'</div>'
+
 def overview_actions():
     destinations = [
         ("/review", "Review routes", "Inspect discovered models and account-access evidence."),
@@ -162,13 +181,28 @@ def nav(current=None):
         active = ' aria-current="page"' if url == current else ''
         return f'<a href="{url}"{active}>{label}</a>'
 
-    return '<nav aria-label="Main">'+''.join(link(url,label) for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/policy','Policy'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
+    groups=[('Monitor',[('/','Overview'),('/observability','Observability')]),
+            ('Routing',[('/models','Models'),('/approvals','Awaiting approval'),('/review','Route review'),('/policy','Policy'),('/pricing','Pricing')]),
+            ('Access',[('/clients','Clients'),('/providers','Providers'),('/settings','Settings')])]
+    return '<nav aria-label="Main">'+''.join(f'<div class=g><span>{g}</span>'+''.join(link(u,l) for u,l in items)+'</div>' for g,items in groups)+'</nav>'
 
 def escape(value):
     return html.escape(str(value),quote=True)
 
-def table(headers,rows):
+def table(headers,rows,empty='Nothing to show yet.'):
+    if not rows:return f'<p class=empty>{escape(empty)}</p>'
     return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
+
+PER_PAGE=50
+def paged(rows,p,params):
+    """Return (rows for page p, pager html). params are the other query values to keep."""
+    pages=max(1,-(-len(rows)//PER_PAGE))
+    p=min(max(p,1),pages)
+    keep=''.join(f'&{k}={html.escape(urllib.parse.quote(str(v)),quote=True)}' for k,v in params.items() if v not in ('',None))
+    prev=f'<a href="?p={p-1}{keep}">Previous</a>' if p>1 else ''
+    nxt=f'<a href="?p={p+1}{keep}">Next</a>' if p<pages else ''
+    pager=f'<div class=pager>{prev}<span>Page {p} of {pages}</span>{nxt}</div>' if pages>1 else ''
+    return rows[(p-1)*PER_PAGE:p*PER_PAGE],pager
 
 def inventory(name):
     return json.loads(Path('/inventory',name+'.json').read_text())[name if name=='clients' else 'models']
@@ -257,13 +291,15 @@ async def probe(req:Request):
     return page('Provider check',nav()+content)
 
 @app.get('/models')
-async def models(req:Request,q:str='',provider:str=''):
+async def models(req:Request,q:str='',provider:str='',p:int=1):
     if not private(req):return signin()
     entries=inventory('registry')
     options='<option value="">All providers</option>'+''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in entries}))
-    controls=f'<form><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
+    controls=f'<form class=filters><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
     rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
-    return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
+    total=len(rows)
+    rows,pager=paged(rows,p,{'q':q,'provider':provider})
+    return page('Models',nav('/models')+controls+f'<p>{total} matching routes</p>'+pager+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows)+pager)
 
 @app.get('/clients')
 async def clients_screen(req:Request):
@@ -512,7 +548,7 @@ def money(value):
     return f'${value:.4f}' if value>=0.01 else f'${value:.6f}'
 
 @app.get('/pricing')
-async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int=4000,output_tokens:int=1000,cached_tokens:int=0,requests:int=1000):
+async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int=4000,output_tokens:int=1000,cached_tokens:int=0,requests:int=1000,p:int=1):
     if not private(req):return signin()
     if category not in CATEGORIES:category='code'
     minimum=min(max(minimum,1),5)
@@ -535,13 +571,15 @@ async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int
         free=next((r for r in found if r[0]==0),None)
         paid=next((r for r in found if r[0]>0),None)
         picks=[]
-        if free:picks.append(f'Best free: <strong>{escape(free[2])}</strong> (score {-free[1]})')
-        if paid:picks.append(f'Cheapest paid: <strong>{escape(paid[2])}</strong>, {money(paid[0]*requests)} for {requests:,} requests (score {-paid[1]})')
-        summary=''.join(f'<p>{line}</p>' for line in picks)
+        if free:picks.append(f'<div><span>Best free</span><b>{escape(free[2])}</b><span>Score {-free[1]}</span></div>')
+        if paid:picks.append(f'<div><span>Cheapest paid</span><b>{escape(paid[2])}</b><span>{money(paid[0]*requests)} for {requests:,} requests, score {-paid[1]}</span></div>')
+        summary='<div class=cards>'+''.join(picks)+'</div>'
     else:
-        summary='<p>No enabled route meets those settings.</p>'
+        summary='<p class=empty>No enabled route meets those settings.</p>'
+    total=len(rows)
+    rows,pager=paged(rows,p,{'category':category,'minimum':minimum,'input_tokens':input_tokens,'output_tokens':output_tokens,'cached_tokens':cached_tokens,'requests':requests})
     caveat='<p><small>Token prices only, from the registry. Free routes also have provider rate limits. Only tooling and long-context scores have tests behind them so far.</small></p>'
-    return page('Pricing',nav('/pricing')+f'<form><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows))
+    return page('Pricing',nav('/pricing')+f'<form class=filters><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+f'<p>{total} matching routes</p>'+pager+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows)+pager)
 
 # ---------------------------------------------------------------- new models
 # The keeper (keeper.py) does the scanning, testing and registry writes. The
@@ -631,11 +669,13 @@ def policy_screen(req: Request):
     models = policy_options(sorted(m['id'] for m in inventory('registry') if m.get('enabled', True)))
     token = hidden(row[0]) + f'<input type=hidden name=base value="{version}">'
     client_field = f'<label>Client<select name=client>{clients}</select></label>'
-    common = f'<form method=post action=/policy/preview>{token}'
+    common = f'<form method=post class=filters action=/policy/preview>{token}'
     rules = table(['Priority', 'Client', 'Task', 'Preferred eligible model'],
-                  [(i, r['client'], r['task'], r['model']) for i,r in enumerate(active['rules'],1)])
-    warnings = table(['Client', 'Daily warning (USD)'], sorted(active['warnings'].items()))
-    content = f"""<p>Active revision {version}</p><h2>Cost warnings</h2>{warnings}
+                  [(i, r['client'], r['task'], r['model']) for i,r in enumerate(active['rules'],1)],
+                  empty='No routing rules yet. Routing follows the default cost and quality order.')
+    warnings = table(['Client', 'Daily warning (USD)'], sorted(active['warnings'].items()),
+                     empty='No cost warnings set yet. Warnings alert you; they never block a request.')
+    content = f"""<p>Active revision {version} <small>(each saved change creates a new revision you can restore)</small></p><h2>Cost warnings</h2>{warnings}
 {common}<input type=hidden name=action value=warning>{client_field}
 <label>Daily spend warning in USD<input name=amount type=number min=0.01 step=0.01 required></label>
 <button>Preview warning</button></form><h2>Routing rules</h2>{rules}

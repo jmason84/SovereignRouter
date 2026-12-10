@@ -33,6 +33,7 @@ behind the healthy ones.
 - **No premium because of errors.** Resting free and paid entries stay ahead
   of healthy premium ones.
 - **Pins still win.** An explicit model pin is sent even if the model rests.
+- **Operator routing preferences** do not move a resting model to the front.
 - **Sticky sessions let go** of a resting model (`sticky_circuit_open`).
 
 Never rests a model: errors caused by the request (400, 413, 422), truncated

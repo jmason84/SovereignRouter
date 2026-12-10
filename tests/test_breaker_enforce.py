@@ -186,3 +186,20 @@ def test_resting_models_still_serve_when_nothing_else_exists(tmp_path):
     rec = app.state.telemetry.recent(0)[-1]
     assert any(s["reason"] == "circuit_bypassed_only_candidate"
                for s in rec.skipped)
+
+
+def test_operator_preference_does_not_promote_a_resting_model(tmp_path):
+    app = build_app(tmp_path)
+    with TestClient(app) as client:
+        body = chat_body("say hello to the team")
+        first = client.post("/v1/shadow", json=body, headers=auth("hermes")
+                            ).json()["would_route_to"]["model"]
+        entry = next(e for e in app.state.registry.entries if e.id == first)
+        app.state.demotions.observe(
+            entry=entry, now=time.time(),
+            failure=classify_failure(entry=entry, status=503))
+        r = client.post(
+            "/v1/shadow", headers=auth("hermes"),
+            json=dict(body, operator_rule_preview={"task": "*",
+                                                   "model": first})).json()
+    assert r["would_route_to"]["model"] != first

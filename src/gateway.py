@@ -2154,7 +2154,8 @@ def create_app(config: Optional[GatewayConfig] = None,
         trial = body.get("operator_rule_preview")
         if isinstance(trial, dict) and trial.get("task") in ("*", task_class):
             preferred = trial.get("model")
-        operator_policy.prioritize(candidates, preferred, _held,
+        operator_policy.prioritize(candidates, preferred,
+                                   lambda e: _held(e) or bool(_resting(app, e)),
                                    lambda entry: _selection_quality(entry, task_class, bool(tools)))
         candidates, pin_blocked = apply_pin(
             candidates, explicit_entry, client, data_class, paid_off_reason)
@@ -2446,7 +2447,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                 candidates = kept
         operator_policy.prioritize(
             candidates, operator_policy.preference(operator_policy.effective(), client.id, task_class),
-            _held, lambda entry: _selection_quality(entry, task_class, bool(tools)))
+            lambda e: _held(e) or bool(_resting(app, e)),
+            lambda entry: _selection_quality(entry, task_class, bool(tools)))
         candidates, pin_blocked = apply_pin(
             candidates, explicit_entry, client, data_class, paid_off_reason)
         if pin_blocked:

@@ -65,6 +65,27 @@ TOOL_ERR_PENALTY_STEPS = (0.15, 0.30)   # -1 at >=15%, -2 at >=30%
 
 LOW_CONFIDENCE = 0.6
 
+# Cost-per-success shadow ranking (Phase 0 plan, Job 2). Tool turns only:
+# the production tool_outcomes ledger is the only per-entry success
+# signal. An entry needs CPS_MIN_SAMPLES judged turns before its success
+# rate is trusted; the rate is the Wilson LOWER bound, so a thin sample
+# cannot look better than a thick one. CPS_FLOOR is the success lower
+# bound an entry must clear to rank ahead of the ones that do not.
+CPS_MIN_SAMPLES = 30
+CPS_FLOOR = 0.85
+CPS_Z = 1.96
+
+
+def wilson_lower(successes: int, n: int, z: float = CPS_Z) -> float:
+    """Lower bound of the Wilson score interval for a success rate."""
+    if n <= 0:
+        return 0.0
+    p = successes / n
+    z2 = z * z
+    centre = p + z2 / (2 * n)
+    margin = z * ((p * (1 - p) / n + z2 / (4 * n * n)) ** 0.5)
+    return max(0.0, (centre - margin) / (1 + z2 / n))
+
 
 def tier_of(entry: ModelEntry) -> str:
     if entry.lane == "premium":
@@ -115,13 +136,15 @@ class ShadowDecision:
     low_confidence: bool = False
     reason: str = ""
     top: list[dict[str, Any]] = field(default_factory=list)
+    cps: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"pick": self.pick, "pick_tier": self.pick_tier,
                 "live_pick": self.live_pick, "live_tier": self.live_tier,
                 "agree": self.agree, "task_class": self.task_class,
                 "tags": self.tags, "low_confidence": self.low_confidence,
-                "reason": self.reason, "top": self.top}
+                "reason": self.reason, "top": self.top,
+                "cps": self.cps}
 
 
 def _penalty(rate_info: Optional[dict]) -> int:
@@ -161,6 +184,67 @@ def rank(candidates: Iterable[ModelEntry], *, task_class: str,
     return out
 
 
+@dataclass
+class CpsRanked:
+    entry: ModelEntry
+    group: int            # 0 proven + clears floor, 1 unproven, 2 proven below floor
+    samples: int
+    p_low: Optional[float]
+    cost: float
+    cps: Optional[float]  # expected cost per success; None when unproven
+
+    def brief(self) -> dict[str, Any]:
+        return {"model": self.entry.id, "group": self.group,
+                "samples": self.samples,
+                "p_low": None if self.p_low is None else round(self.p_low, 3),
+                "cost_usd": round(self.cost, 6),
+                "cps_usd": None if self.cps is None else round(self.cps, 6)}
+
+
+def rank_cps(candidates: Iterable[ModelEntry], *, has_images: bool,
+             est_tokens: int, max_tokens: int,
+             tool_stats: Optional[dict[str, dict]],
+             min_samples: int = CPS_MIN_SAMPLES,
+             floor: float = CPS_FLOOR) -> list[CpsRanked]:
+    """Rank the walled candidates by expected cost per success. Never
+    removes a candidate. Order:
+      group 0  proven (>= min_samples) and Wilson lower bound >= floor,
+               by expected cost per success, then higher lower bound,
+               then latency
+      group 1  unproven (too few judged turns), in the live order
+      group 2  proven but below the floor, by lower bound descending
+    A $0 entry has cost per success 0, so among clearing entries the
+    lower bound and latency decide; a free entry with a thin or poor
+    record cannot outrank a proven one."""
+    out: list[CpsRanked] = []
+    for e in candidates:
+        if has_images and not e.supports_vision:
+            continue
+        cost = e.estimate_cost(est_tokens, max_tokens // 2)
+        st = (tool_stats or {}).get(e.id)
+        n = int(st["samples"]) if st else 0
+        if n < min_samples:
+            out.append(CpsRanked(e, 1, n, None, cost, None))
+            continue
+        p_low = wilson_lower(n - int(st["errors"]), n)
+        if p_low >= floor:
+            out.append(CpsRanked(e, 0, n, p_low, cost, cost / p_low))
+        else:
+            out.append(CpsRanked(e, 2, n, p_low, cost, cost / p_low if p_low else None))
+
+    order = {id(r): i for i, r in enumerate(out)}
+
+    def key(r: CpsRanked) -> tuple:
+        if r.group == 0:
+            return (0, r.cps, -r.p_low, r.entry.latency_p50_ms or 99_999, r.entry.id)
+        if r.group == 1:
+            return (1, order[id(r)])
+        return (2, -r.p_low, r.entry.id)
+
+    out.sort(key=key)
+    return out
+
+
 def decide(candidates: list[ModelEntry], *, task_class: str,
            has_tools: bool, has_images: bool, json_mode: bool,
            quality_fn: Callable[[ModelEntry, str, bool], int],
@@ -176,6 +260,21 @@ def decide(candidates: list[ModelEntry], *, task_class: str,
                   tool_stats=tool_stats)
     live = candidates[0] if candidates else None
     pick = ranked[0] if ranked else None
+    cps_block: dict[str, Any]
+    if not has_tools:
+        cps_block = {"reason": "no_outcome_data_non_tool_turn"}
+    else:
+        cr = rank_cps(candidates, has_images=has_images,
+                      est_tokens=est_tokens, max_tokens=max_tokens,
+                      tool_stats=tool_stats)
+        cpick = cr[0] if cr else None
+        cps_block = {
+            "pick": cpick.entry.id if cpick else None,
+            "group": cpick.group if cpick else None,
+            "agree": bool(cpick and live and cpick.entry.id == live.id),
+            "proven": bool(cpick and cpick.group == 0),
+            "top": [r.brief() for r in cr[:3]],
+        }
     return ShadowDecision(
         pick=pick.entry.id if pick else None,
         pick_tier=pick.tier if pick else None,
@@ -186,7 +285,8 @@ def decide(candidates: list[ModelEntry], *, task_class: str,
         task_class=task_class, tags=tags,
         low_confidence=classifier_confidence < LOW_CONFIDENCE,
         reason=reason or ("no_eligible_candidate" if pick is None else ""),
-        top=[r.brief() for r in ranked[:3]])
+        top=[r.brief() for r in ranked[:3]],
+        cps=cps_block)
 
 
 class ToolStatsCache:

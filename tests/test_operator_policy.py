@@ -31,3 +31,28 @@ def test_rule_cannot_widen_eligible_pool(lane, score, held, moves):
     pool = [first, other]
     op.prioritize(pool, "second", lambda e: held, lambda e: e.quality)
     assert (pool[0] == other) == moves
+
+
+def test_shadow_trial_stays_private_to_request(client):
+    from conftest import auth, chat_body
+    body = chat_body("Hello!")
+    ordinary = client.post("/v1/shadow", json=body, headers=auth("hermes")).json()
+    assert ordinary["candidates"]
+    model = ordinary["candidates"][0]["model"]
+    response = client.post("/v1/shadow", json=dict(body, operator_rule_preview={"task": "*", "model": model}),
+                           headers=auth("hermes")).json()
+    assert response["operator_policy_preview"] is True
+    assert response["would_route_to"]["model"] == model
+    again = client.post("/v1/shadow", json=body, headers=auth("hermes")).json()
+    assert again["operator_policy_preview"] is False
+
+
+def test_governor_emits_configured_warning(app, monkeypatch, tmp_path):
+    monkeypatch.setenv("OPERATOR_POLICY_DB", str(tmp_path / "policy.sqlite"))
+    op.commit(0, {"warnings":{"hermes":2.5}, "rules":[]})
+    gov = app.state.governor
+    emitted = []
+    monkeypatch.setattr(gov, "client_spent_today", lambda *args: 2.5)
+    monkeypatch.setattr(gov.store, "add_alert", lambda *args, **kw: emitted.append(args))
+    gov.evaluate_alerts(app.state.clients.clients, {})
+    assert any(args[:2] == ("operator_cost_warning","hermes") for args in emitted)

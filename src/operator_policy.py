@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 EMPTY = {"warnings": {}, "rules": []}
-TASKS = ("*", "chat", "code", "reasoning", "long-context")
+TASKS = ("*", "chat", "code", "reasoning", "infra", "long-context")
 
 
 def path():

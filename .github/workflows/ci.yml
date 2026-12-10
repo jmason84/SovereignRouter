@@ -39,3 +39,10 @@ jobs:
 
       - name: Run the test suite
         run: python -m pytest tests/ -q
+
+      - name: Verify policy forms on desktop and mobile Chromium
+        if: github.base_ref == 'feat/console-settings'
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python tools/check_policy_browser.py

@@ -85,6 +85,7 @@ never in the registry, compose files, logs or this source tree.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -107,6 +108,7 @@ from pools import (DemotionTracker, classify_failure, classify_hang,
 from quota import AttemptEvent, QuotaStore, UsageEvent
 from registry import FREE_LANES, ModelEntry, Registry, load_registry
 import tiering
+from poolguard import PoolGuard, parse_mode as _parse_pool_guard_mode
 from sensitivity import ScanResult, scan_messages, scan_pii_messages
 from spread import LoadSpreader, tier_of
 from sticky import (StickyStore, TOOL_ERROR_BREAK_AFTER,
@@ -834,6 +836,11 @@ class GatewayConfig:
     # pick on every route row (``tier_shadow``). Never changes routing.
     # SOVEREIGN_TIER_SHADOW=0 turns the logging off.
     tier_shadow: bool = os.environ.get("SOVEREIGN_TIER_SHADOW", "1") != "0"
+    # Capability gate for image requests (default on; "0" disables).
+    vision_gate: bool = os.environ.get("SOVEREIGN_VISION_GATE", "1") != "0"
+    # Free-pool guard mode: off | shadow (default) | enforce.
+    pool_guard_mode: str = _parse_pool_guard_mode(
+        os.environ.get("SOVEREIGN_POOL_GUARD"))
     # v0.15.0 (J-2): entries resting after errors go to the back of the
     # queue. SOVEREIGN_BREAKER_ENFORCE=0 returns to observe-only.
     breaker_enforce: bool = field(default_factory=lambda: os.environ.get(
@@ -989,6 +996,14 @@ def _message_text(msg: dict[str, Any]) -> str:
                          if isinstance(p, dict) and p.get("type", "text") == "text"
                          and isinstance(p.get("text"), str))
     return ""
+
+
+# Request-scoped: does this request carry images? Set by the chat and
+# shadow handlers; read by build_candidates / _paid_capable so the
+# vision capability gate reaches every selection pass (first pass,
+# spillway, step-up) without threading a flag through each call site.
+_REQUEST_NEEDS_VISION: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "sovereign_request_needs_vision", default=False)
 
 
 def _has_images(messages: list[dict[str, Any]]) -> bool:
@@ -1289,6 +1304,7 @@ def create_app(config: Optional[GatewayConfig] = None,
     # v0.10.11: burst spreading (in-flight + 429 cooldown hints).
     app.state.spreader = LoadSpreader()
     app.state.tier_tool_stats = tiering.ToolStatsCache(app.state.toolstats)
+    app.state.pool_guard = PoolGuard(store, mode=cfg.pool_guard_mode)
     app.state.classifier = classifier
     app.state.provider_keys = provider_keys
     app.state.http = upstream_client
@@ -1395,6 +1411,22 @@ def create_app(config: Optional[GatewayConfig] = None,
                     skip("sensitive_not_cleared"); continue
             if has_tools and not entry.supports_tools:
                 skip("tools_unsupported"); continue
+            # Capability gate (images): a model that cannot see images
+            # is not a candidate for a request that carries them,
+            # however cheap or free it is. SOVEREIGN_VISION_GATE=0
+            # restores the old (ungated) behaviour.
+            if cfg.vision_gate and _REQUEST_NEEDS_VISION.get() \
+                    and not entry.supports_vision:
+                skip("vision_unsupported"); continue
+            # Free-pool guard: a batch client steps aside from a shared
+            # free pool only while that pool is under pressure, leaving
+            # the free capacity to interactive clients. Shadow by
+            # default (counts, routes unchanged).
+            if entry.lane in FREE_LANES and client.pool_role == "batch" \
+                    and app.state.pool_guard.hold_back(
+                        pool_id=pool_for(entry).id,
+                        pool_role=client.pool_role):
+                skip("pool_reserved_interactive"); continue
             if _selection_quality(entry, task_class, has_tools) \
                     < required_quality:
                 skip("quality_below_required"); continue
@@ -1705,6 +1737,9 @@ def create_app(config: Optional[GatewayConfig] = None,
                 continue
             if has_tools and not e.supports_tools:
                 continue
+            if cfg.vision_gate and _REQUEST_NEEDS_VISION.get() \
+                    and not e.supports_vision:
+                continue
             if _selection_quality(e, task_class, has_tools) < floor:
                 continue
             if est_tokens + MIN_OUTPUT_TOKENS > e.context_tokens:
@@ -1882,6 +1917,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                 "tripped": paid_off,
             },
             "sensitivity_log_only": cfg.sensitivity_log_only,
+            "capability_gates": {"vision": cfg.vision_gate},
+            "pool_guard": app.state.pool_guard.health(),
             "breaker": {
                 "enforced": cfg.breaker_enforce,
                 "resting_entries": sum(
@@ -2072,6 +2109,7 @@ def create_app(config: Optional[GatewayConfig] = None,
         est_tokens = estimate_input_tokens(body)
         tools = body.get("tools") or []
         has_images = _has_images(messages)
+        _REQUEST_NEEDS_VISION.set(has_images)
         rf = body.get("response_format") or {}
         json_mode = isinstance(rf, dict) and rf.get("type") in ("json_object", "json_schema")
         system_text = "\n".join(_message_text(m) for m in messages
@@ -2287,6 +2325,7 @@ def create_app(config: Optional[GatewayConfig] = None,
         tool_names = [t.get("function", {}).get("name") for t in tools
                       if isinstance(t, dict)]
         has_images = _has_images(messages)
+        _REQUEST_NEEDS_VISION.set(has_images)
         rf = body.get("response_format") or {}
         json_mode = isinstance(rf, dict) and rf.get("type") in ("json_object", "json_schema")
         system_text = "\n".join(_message_text(m) for m in messages

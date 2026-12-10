@@ -54,6 +54,12 @@ class ClientPolicy:
     # Providers the owner has cleared to receive this client's sensitive
     # prompts. Empty until the owner decides (spec: open decision).
     sensitive_cleared_providers: tuple[str, ...] = ()
+    # "interactive" (default: agents a person is waiting on) or "batch"
+    # (scheduled / bulk traffic). Only the pool guard reads this: when a
+    # shared free pool is under pressure, batch clients step aside so
+    # interactive ones keep the free capacity. Unknown values are treated
+    # as interactive, so nothing changes until an operator opts a client in.
+    pool_role: str = "interactive"
 
     def lane_allowed(self, lane: str) -> bool:
         return lane in self.lanes
@@ -117,6 +123,8 @@ def load_clients(path: str | Path) -> ClientStore:
             premium_monthly_alert_usd=raw.get("premium_monthly_alert_usd"),
             premium_daily_count_alert=raw.get("premium_daily_count_alert"),
             sensitive_cleared_providers=tuple(raw.get("sensitive_cleared_providers", [])),
+            pool_role=("batch" if raw.get("pool_role") == "batch"
+                       else "interactive"),
         )
         store.clients[policy.id] = policy
     return store

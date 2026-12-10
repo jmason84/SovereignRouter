@@ -47,8 +47,8 @@ cookie = "__Host-router"
 def page(title, content, status=200):
     return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
-<style>body{{background:#101820;color:#edf2ef;font:1rem/1.6 system-ui;margin:8vh auto;padding:1.5rem;max-width:76rem}}main{{border-top:3px solid #81c9ae}}input,button{{display:block;max-width:100%;font:inherit;padding:.55rem;margin-bottom:1rem}}button{{cursor:pointer}}small{{color:#a4bab2}}nav{{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0 2rem}}a{{color:#9de2c9}}table{{border-collapse:collapse;width:100%}}td,th{{text-align:left;padding:.6rem;border-bottom:1px solid #34434c}}.scroll{{overflow:auto}}select{{padding:.5rem}}label{{display:block}}dl{{display:flex;flex-wrap:wrap;align-items:center;gap:.7rem}}dd{{margin:0 2rem 0 0;font-weight:700}}</style>
-<main><small>Launch Collective</small><h1>{title}</h1>{content}</main></html>""",status)
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:1rem max(5vw,1rem);font-weight:700;letter-spacing:.02em}}header small{{margin-left:1rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,4vw,4rem)}}h1{{font-size:clamp(2rem,5vw,3.6rem);letter-spacing:-.045em;line-height:1.1;margin:0 0 1.3rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.3rem;padding:.4rem;border:1px solid var(--line);border-radius:.8rem;margin-bottom:2rem;background:var(--panel)}}nav a{{padding:.45rem .75rem;text-decoration:none;border-radius:.45rem;color:var(--soft)}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}@media(max-width:42rem){{nav{{flex-wrap:nowrap;overflow-x:auto}}nav a{{white-space:nowrap}}header small{{font-size:.8rem}}}}</style>
+<header>Sovereign Router<small>Launch Collective</small></header><main><h1>{title}</h1>{content}</main></html>""",status)
 
 @app.middleware("http")
 async def headers(req, call):
@@ -124,13 +124,13 @@ async def dashboard(req:Request):
                 label="Metrics exporter"
                 if value is not None:
                     display="Online" if value==1 else "Offline"
-            cards.append(f"<dt>{label}</dt><dd>{display}</dd>")
-        return "<dl>"+''.join(cards)+"</dl>"
+            cards.append(f"<div><dt>{label}</dt><dd>{display}</dd></div>")
+        return '<dl class="metrics">'+''.join(cards)+"</dl>"
     try:
         content=await asyncio.to_thread(metrics)
     except (OSError, ValueError):
         content="<p>Router metrics temporarily unavailable.</p>"
-    return page("Router dashboard",nav()+content+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
+    return page("Router dashboard",nav("/")+content+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
 
 @app.post("/logout")
 async def logout(req:Request):
@@ -147,8 +147,22 @@ from collections import Counter
 from urllib.error import HTTPError, URLError
 import asyncio
 
-def nav():
-    return '<nav aria-label="Main">'+''.join(f'<a href="{url}">{label}</a>' for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
+def overview_actions():
+    destinations = [
+        ("/review", "Review routes", "Inspect discovered models and account-access evidence."),
+        ("/pricing", "Estimate request cost", "Compare model prices for an input and output token budget."),
+        ("/observability", "Investigate traffic", "Open monitoring for router requests and token usage."),
+    ]
+    links = "".join(f'<a href="{url}"><strong>{title}</strong><span>{detail}</span></a>'
+                    for url, title, detail in destinations)
+    return '<h2>Operator tools</h2><div class="actions">' + links + '</div>'
+
+def nav(current=None):
+    def link(url, label):
+        active = ' aria-current="page"' if url == current else ''
+        return f'<a href="{url}"{active}>{label}</a>'
+
+    return '<nav aria-label="Main">'+''.join(link(url,label) for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
 
 def escape(value):
     return html.escape(str(value),quote=True)
@@ -210,7 +224,7 @@ async def providers(req:Request):
     <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
     <label>Provider API key<input required type=password name=key autocomplete=off></label>
     <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
-    return page('Providers',nav()+'<p><a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
+    return page('Providers',nav('/providers')+'<p><a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):
@@ -249,18 +263,18 @@ async def models(req:Request,q:str='',provider:str=''):
     options='<option value="">All providers</option>'+''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in entries}))
     controls=f'<form><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
     rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
-    return page('Models',nav()+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
+    return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
 
 @app.get('/clients')
 async def clients_screen(req:Request):
     if not private(req):return signin()
     rows=[(c['id'],', '.join(c.get('lanes',[])),c.get('daily_target_usd','—'),'Yes' if c.get('premium_allowed') else 'No',', '.join(c.get('sensitive_cleared_providers',[])) or 'None') for c in inventory('clients')]
-    return page('Clients',nav()+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
+    return page('Clients',nav('/clients')+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
 
 @app.get('/observability')
 async def observability(req:Request):
     if not private(req):return signin()
-    return page('Observability',nav()+'<p><a href="https://grafana.launchcollective.org/">Open Grafana dashboards</a></p>')
+    return page('Observability',nav('/observability')+'<p><a href="https://grafana.launchcollective.org/">Open Grafana dashboards</a></p>')
 
 def merge_aliases(models):
     """One row per model: ids that name each other as aliases are the same model."""
@@ -296,13 +310,13 @@ def review_candidates(provider,models,cards):
 async def review_screen(req:Request,provider:str='mistral',kind:str='chat'):
     if not private(req):return signin()
     try:report=json.loads(Path('/discovery/review.json').read_text())
-    except (ValueError,OSError):return page('Route review',nav()+'<p>Discovery results are pending.</p>')
+    except (ValueError,OSError):return page('Route review',nav('/review')+'<p>Discovery results are pending.</p>')
     providers=report['providers']
     data=next((x for x in providers if x['provider']==provider),None)
     options=''.join(f'<option {"selected" if x["provider"]==provider else ""}>{escape(x["provider"])}</option>' for x in providers)
     kinds=''.join(f'<option {"selected" if k==kind else ""}>{k}</option>' for k in (*KINDS,'all'))
     form=f'<form><label>Provider <select name=provider>{options}</select></label><label>Type <select name=kind>{kinds}</select></label><button>Show candidates</button></form>'
-    if data is None:return page('Route review',nav()+form,404)
+    if data is None:return page('Route review',nav('/review')+form,404)
     cards=(await catalog_data()).get(CATALOG_NAMES.get(provider,provider),{}).get('models',{})
     candidates=review_candidates(provider,data['models'],cards)
     shown=[c for c in candidates if kind in ('all',c['kind'])]
@@ -313,7 +327,7 @@ async def review_screen(req:Request,provider:str='mistral',kind:str='chat'):
     checked=time.strftime('%Y-%m-%d %H:%M',time.localtime(report['checked'])) if report.get('checked') else 'unknown'
     content=f"<p>{escape(data['status'])}, checked {checked}. Models this provider offers that the router does not use yet. Nothing here is switched on or has been tested.</p><p>Not yet configured: {totals}. Showing {len(rows)}.</p>"
     note='<p><small>Prices and context come from the public models.dev catalog and are blank when it has no matching entry. Type is a best guess.</small></p>'
-    return page('Route review',nav()+form+content+table(['Model ID','Other names','Type','Input $/1M','Output $/1M','Context','Evidence'],rows)+note)
+    return page('Route review',nav('/review')+form+content+table(['Model ID','Other names','Type','Input $/1M','Output $/1M','Context','Evidence'],rows)+note)
 
 # ---------------------------------------------------------------- settings
 KEY_SOCKET=os.environ.get('KEY_SOCKET','/run/keywriter/keys.sock')
@@ -387,7 +401,7 @@ async def apply_now(admin_key):
 @app.get('/settings')
 async def settings_screen(req:Request):
     if not private(req):return signin()
-    return page('Settings',nav()+'<h2><a href=/settings/keys>API keys</a></h2><p>Add or replace the keys for inference providers.</p><h2><a href=/settings/password>Console password</a></h2><p>Change the password for this console.</p>')
+    return page('Settings',nav('/settings')+'<h2><a href=/settings/keys>API keys</a></h2><p>Add or replace the keys for inference providers.</p><h2><a href=/settings/password>Console password</a></h2><p>Change the password for this console.</p>')
 
 @app.get('/settings/keys')
 async def keys_screen(req:Request):
@@ -527,7 +541,7 @@ async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int
     else:
         summary='<p>No enabled route meets those settings.</p>'
     caveat='<p><small>Token prices only, from the registry. Free routes also have provider rate limits. Only tooling and long-context scores have tests behind them so far.</small></p>'
-    return page('Pricing',nav()+f'<form><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows))
+    return page('Pricing',nav('/pricing')+f'<form><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows))
 
 # ---------------------------------------------------------------- new models
 # The keeper (keeper.py) does the scanning, testing and registry writes. The
@@ -576,7 +590,7 @@ async def approvals_screen(req:Request,q:str=''):
            'but not sensitive ones.</p>')
     paid=(f'<h2>Paid models</h2><p>{len(shown)} waiting, cheapest first, showing {min(len(shown),QUEUE_PAGE)}. '
           f'{len(asked)} approved so far.</p>')
-    return page('New models',nav()+intro+run_summary('Last daily run',keeper_file(KEEPER_DATA/'last-run.json',None))
+    return page('New models',nav('/approvals')+intro+run_summary('Last daily run',keeper_file(KEEPER_DATA/'last-run.json',None))
         +run_summary('Last approved batch',keeper_file(KEEPER_DATA/'last-approved.json',None))+paid+search+choose)
 
 @app.post('/approvals')

@@ -50,7 +50,7 @@ def test_imported_entries_ship_disabled():
 def test_enabled_set_unchanged_by_import():
     # 98 pre-import entries; 78 enabled after v0.10.3 disabled five dead lanes (was 83 on the Job D tree).
     # 2026-12-01 registry fix list disabled eight more dead entries: 70.
-    assert sum(1 for e in REG.entries if e.enabled) == 70
+    assert sum(1 for e in REG.entries if e.enabled) == 105  # 70 at the v0.10.7/v0.10.8 imports; 105 after the 2026-12-09 Tier-1 + keeper sync (53 Tier-1 adds + 6 keeper adds, flint-free disabled)
     assert not any(BY_ID[i].enabled for i in IMPORTED)
 
 
@@ -118,7 +118,7 @@ def test_deprecated_or_sunset_candidates_not_imported():
 
 def test_registry_file_is_valid_json_with_new_count():
     data = json.loads((SRC / "registry.json").read_text(encoding="utf-8"))
-    assert len(data["models"]) == 111  # +1 v0.10.8 orcarouter add
+    assert len(data["models"]) == 170  # +1 v0.10.8 orcarouter add; +59 sync 2026-12-09 (53 Tier-1 import adds + 6 keeper adds, flint-free disabled; 170 entries / 105 enabled)
 
 
 def test_slow_nvidia_kimi_latency_reflects_probe():

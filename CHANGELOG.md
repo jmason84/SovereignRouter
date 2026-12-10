@@ -25,6 +25,16 @@ Decision J-2 ruled yes by the owner: failure memory now acts.
 
 ## [Unreleased]
 
+### Added — capability gate for images and a free-pool guard (no VERSION bump)
+
+Owner direction 2026-12-10: classify what the request needs, drop every model that cannot do it, then go free first among the models that remain, then the cheapest capable paid model.
+
+- **Image capability gate (live, default on).** A request carrying images previously only raised the difficulty level; nothing stopped a text-only free model from receiving it. `build_candidates` (and so the spillway and step-up passes) and `_paid_capable` now skip any entry without `supports_vision`, skip reason `vision_unsupported`. `SOVEREIGN_VISION_GATE=0` restores the old behaviour. Only 11 registry entries are flagged vision (2 enabled free), so verify the flags are complete before deploying. `/health` reports `capability_gates`.
+- **Free-pool guard (`src/poolguard.py`, shadow by default).** A new client field `pool_role` (`interactive` default, or `batch`) lets a batch client such as n8n step aside from a shared free pool, but only while that pool is under pressure (>= 70% of a known daily request budget, or 3+ `congested` failures in 10 minutes), so free capacity is never withheld while it is plentiful. Interactive clients are never held back. Mode `SOVEREIGN_POOL_GUARD` = `off`, `shadow` (default: counts `would_skip` on `/health`, routing unchanged) or `enforce` (skip reason `pool_reserved_interactive`). Reads only `attempt_events`; no schema change; fails open. No client is `batch` until an operator sets `pool_role` in `clients.json`.
+- **Best-free-first ordering (live).** On non-tool requests, free-lane entries that carry a price (Groq, Developer plan) used to sort by cost behind every $0 free entry, even when clearly stronger. Now $0 free entries lead best-quality-first, and a priced free-lane entry joins that front group only when it is 2+ quality points above the best $0 candidate (ranked one point lower inside it). Otherwise it stays cost-ordered alongside paid. Tool requests are unchanged.
+- `tests/test_capability_gate_pool_guard.py`: 18 tests.
+- Rollback: `SOVEREIGN_VISION_GATE=0`, `SOVEREIGN_POOL_GUARD=off`, or redeploy the previous image.
+
 ### Added — v0.13.0 upstream slow-response (dribble) cutoff (2026-12-01; gateway VERSION 0.13.0)
 
 Issue #35 follow-up, approved by Jordan 2026-12-01 after the same-day post-v0.12.0 diagnosis: the TTFT cutoff killed silent hangs, but the free bench's dominant stall became the **dribble** — an upstream sends its first token promptly, then generates at a crawl (lines every <60 s, so neither the 40 s TTFT cutoff nor the 60 s inter-chunk stall bound ever fires) and lands as a clean 200 after minutes (ledger 2026-12-01: groq/gpt-oss-120b upstream_ms 305,503; unorouter/gemini-3.5-flash-lite 415,531 ms for 116 output tokens; Hermes p90 upstream latency 303 s across the window; a live `hermes -z` probe timed out at 120 s with no answer). The execution record for the diagnosis is in the router goal's hidden_files (hang-cutoff execution doc, follow-up observation).

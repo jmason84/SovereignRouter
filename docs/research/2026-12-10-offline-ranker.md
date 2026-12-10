@@ -18,8 +18,8 @@ golden behavior and decide which reorderings are authorized inside each group.
 Run from the repository root with Python 3.12:
 
 ```sh
-python -m unittest tools.router_research.test_ranker -v
-python -m compileall -q tools/router_research
+python -m unittest discover -s tests -p test_offline_ranker.py -v
+python -m compileall -q tools/router_research tests/test_offline_ranker.py
 ```
 
 All eight tests passed. They cover the identity baseline, intra-group order,

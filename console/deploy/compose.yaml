@@ -1,6 +1,6 @@
 services:
   console:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     container_name: sovereign-router-console
     user: "0:0"
@@ -31,7 +31,7 @@ services:
   # The only part of this stack that mounts the provider keys read-write.
   # No TCP listener; its one network is internal and used to call /admin/reload.
   keywriter-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     network_mode: none
     user: "0:0"
@@ -43,7 +43,7 @@ services:
     entrypoint: ["python","-c","import os; os.chown('/run/keywriter',10001,10001)"]
     volumes: ["keywriter-socket:/run/keywriter"]
   keywriter:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     container_name: sovereign-router-keywriter
     user: "10001:10001"
@@ -70,7 +70,7 @@ services:
   # Daily provider scan, tests and registry upkeep (keeper.py). It reads the
   # provider keys and writes the one registry file; nothing else on the router.
   keeper-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     network_mode: none
     user: "0:0"
@@ -86,7 +86,7 @@ services:
       - grade-in:/grade-in
       - grade-out:/grade-out
   keeper:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     container_name: sovereign-router-keeper
     user: "10001:10001"
@@ -116,7 +116,7 @@ services:
       - grade-out:/grade-out:ro
   # Runs model-written code to grade it: no network, no keys, no router files.
   grader:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:TAG}
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     container_name: sovereign-router-grader
     network_mode: none

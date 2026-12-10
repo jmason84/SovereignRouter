@@ -229,14 +229,40 @@ def test_policy_preview_apply_and_rollback(console, monkeypatch):
     assert ui.operator_policy.current()[1]["warnings"] == {}
 
 
-def test_layout_nav_grouped_and_overview_attention(console):
+def test_nav_follows_gui_spec_and_dashboard_attention(console):
     _, client, _, _ = console
     sign_in(client)
     home = client.get("/").text
     assert home.index("<nav") < home.index("<h1>")  # nav lives in the header, above the title
-    for group in ("Monitor", "Routing", "Access"):
-        assert f"<span>{group}</span>" in home
+    for label in ("Dashboard", "Providers", "Models", "Clients", "Rules", "Observability", "Changes", "Backup", "Settings", "Capabilities"):
+        assert f">{label}</a>" in home
     assert "Needs attention" in home and "Routes enabled" in home
+
+
+def test_status_strip_shows_gateway_health(console, monkeypatch):
+    mod, client, _, _ = console
+    sign_in(client)
+    health = {"status": "ok", "version": "9.9.9", "registry_models": 7, "clients": ["a"],
+              "alert_chain": {"status": "ok", "seconds_since_poll": 120},
+              "emergency_paid_lane_switch": {"enabled": True, "warn_only": True, "tripped": False},
+              "breaker": {"enforced": False, "resting_entries": 2}, "sensitivity_log_only": True}
+    monkeypatch.setattr(mod, "fetch_health", lambda: mod.HEALTH.update(at=__import__("time").monotonic(), data=health))
+    mod.HEALTH["at"] = 0
+    text = client.get("/").text
+    assert "Gateway 9.9.9" in text and "2 min ago" in text and "warning only" in text and "never block a request" in text
+    monkeypatch.setattr(mod, "fetch_health", lambda: mod.HEALTH.update(at=__import__("time").monotonic(), data=None))
+    mod.HEALTH["at"] = 0
+    assert "Gateway unreachable" in client.get("/models").text
+
+
+def test_planned_sections_and_rules_labels(console):
+    _, client, _, _ = console
+    sign_in(client)
+    for path in ("/changes", "/backup", "/capabilities"):
+        reply = client.get(path)
+        assert reply.status_code == 200 and "Planned." in reply.text
+    rules = client.get("/policy").text
+    assert "Locked constraints" in rules and "alert only" in rules
 
 
 def test_long_tables_page_and_pricing_cards(console):

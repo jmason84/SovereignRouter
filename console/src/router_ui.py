@@ -3,6 +3,7 @@
 Reads the router inventory read-only. The one thing it can change on the router
 is a provider key, and only through the separate key writer (keywriter.py).
 """
+import asyncio
 import hashlib
 import hmac
 import html
@@ -46,17 +47,48 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 origin = "https://router.launchcollective.org"
 cookie = "__Host-router"
 def page(title, content, status=200):
-    bar=''
+    bar=strip=''
     if content.startswith('<nav'):
         bar,content=content.split('</nav>',1)
         bar+='</nav>'
+        strip=status_strip()
     return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
-<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}@media(max-width:60rem){{header{{position:static}}nav{{flex-wrap:nowrap;overflow-x:auto;width:100%;padding-bottom:.3rem}}.brand small{{font-size:.8rem}}}}</style>
-<header><div class=brand>Sovereign Router<small>Launch Collective</small></div>{bar}</header><main><h1>{title}</h1>{content}</main></html>""",status)
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.status{{display:flex;flex-wrap:wrap;gap:.3rem 1.4rem;padding:.4rem max(2vw,1rem);border-bottom:1px solid var(--line);background:#101b21;font-size:.85rem;color:var(--soft)}}.status b{{color:var(--text);font-weight:600}}.dot{{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:#888}}.dot.ok{{background:#6fdc9f}}.dot.bad{{background:#ff7a7a}}.dot.warn{{background:#ffd886}}nav .tools{{margin-left:auto}}.locked{{border:1px solid var(--line);border-left:4px solid var(--mint);border-radius:.5rem;padding:.8rem 1.2rem;background:var(--panel)}}.locked li{{margin:.3rem 0}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}@media(max-width:60rem){{header{{position:static}}nav{{flex-wrap:nowrap;overflow-x:auto;width:100%;padding-bottom:.3rem}}.brand small{{font-size:.8rem}}}}</style>
+<header><div class=brand>Sovereign Router<small>Launch Collective</small></div>{bar}</header>{strip}<main><h1>{title}</h1>{content}</main></html>""",status)
+
+HEALTH={'at':0,'data':None}
+def fetch_health():
+    try:
+        with urllib.request.urlopen(os.environ.get('HEALTH_URL','http://192.168.0.166:6075/health'),timeout=2) as response:
+            HEALTH['data']=json.loads(response.read(1_000_000))
+    except (OSError,ValueError):
+        HEALTH['data']=None
+    HEALTH['at']=time.monotonic()
+
+def status_strip():
+    """Always-visible status (GUI-SPEC section 1), from the gateway /health. Shows nothing it cannot read."""
+    h=HEALTH['data']
+    if not h:
+        return '<div class=status role=status><span><i class="dot bad"></i><b>Gateway unreachable</b> from the console</span><span>Daily targets alert; they never block a request.</span></div>'
+    chain=h.get('alert_chain',{}) or {}
+    since=chain.get('seconds_since_poll')
+    chain_ok=chain.get('status')=='ok'
+    age='no poll yet' if since is None else (f'{int(since//60)} min ago' if since>=60 else f'{int(since)} s ago')
+    em=h.get('emergency_paid_lane_switch',{}) or {}
+    emergency='tripped' if em.get('tripped') else ('warning only' if em.get('warn_only') else ('armed' if em.get('enabled') else 'off'))
+    resting=(h.get('breaker',{}) or {}).get('resting_entries')
+    parts=[f'<span><i class="dot ok"></i><b>Gateway {escape(h.get("version","?"))}</b> {escape(h.get("status","ok"))}</span>',
+           f'<span><i class="dot {"ok" if chain_ok else "bad"}"></i>Alert chain: last poll <b>{age}</b>{"" if chain_ok else " (stale)"}</span>',
+           f'<span><i class="dot {"bad" if em.get("tripped") else "ok"}"></i>Emergency level: <b>{emergency}</b></span>',
+           f'<span>Routes: <b>{h.get("registry_models","?")}</b>'+(f', resting: <b>{resting}</b>' if resting is not None else '')+'</span>',
+           '<span>Daily targets alert; they never block a request.</span>']
+    return '<div class=status role=status>'+''.join(parts)+'</div>'
 
 @app.middleware("http")
 async def headers(req, call):
+    if req.url.path not in ('/login','/logout') and req.cookies.get(cookie) and time.monotonic()-HEALTH['at']>10 and session(req)[1]:
+        await asyncio.to_thread(fetch_health)
     resp = await call(req)
     resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
     return resp
@@ -110,7 +142,7 @@ async def dashboard(req:Request):
         return RedirectResponse("/login",303)
     import asyncio
     def metrics():
-        with urllib.request.urlopen("http://192.168.0.166:9465/metrics", timeout=5) as response:
+        with urllib.request.urlopen(os.environ.get("METRICS_URL","http://192.168.0.166:9465/metrics"), timeout=5) as response:
             lines=response.read(4*1024*1024).decode().splitlines()
         labels={"sovereign_requests_today":"Requests today","sovereign_tokens_today":"Tokens today","sovereign_exporter_up":"Exporter up"}
         values={}
@@ -135,7 +167,7 @@ async def dashboard(req:Request):
         content=await asyncio.to_thread(metrics)
     except (OSError, ValueError):
         content="<p>Router metrics temporarily unavailable.</p>"
-    return page("Router dashboard",nav("/")+content+attention()+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
+    return page("Dashboard",nav("/")+content+health_cards()+attention()+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
 
 @app.post("/logout")
 async def logout(req:Request):
@@ -151,6 +183,16 @@ async def logout(req:Request):
 from collections import Counter
 from urllib.error import HTTPError, URLError
 import asyncio
+
+def health_cards():
+    h=HEALTH['data']
+    if not h:return ''
+    side=(h.get('classifier_sidecar') or {})
+    side=side.get('status',side.get('ok','unknown')) if isinstance(side,dict) else side
+    cards=[('Classifier sidecar',escape(str(side))),('Registered clients',str(len(h.get('clients',[])))),
+           ('Sensitivity detectors','log only' if h.get('sensitivity_log_only') else 'enforcing'),
+           ('Breaker','enforcing' if (h.get('breaker') or {}).get('enforced') else 'observing')]
+    return '<h2>Router health</h2><div class=cards>'+''.join(f'<div><span>{t}</span><b>{v}</b></div>' for t,v in cards)+'</div>'
 
 def attention():
     """Cards for things that need the operator. Each card links to where to act."""
@@ -181,10 +223,10 @@ def nav(current=None):
         active = ' aria-current="page"' if url == current else ''
         return f'<a href="{url}"{active}>{label}</a>'
 
-    groups=[('Monitor',[('/','Overview'),('/observability','Observability')]),
-            ('Routing',[('/models','Models'),('/approvals','Awaiting approval'),('/review','Route review'),('/policy','Policy'),('/pricing','Pricing')]),
-            ('Access',[('/clients','Clients'),('/providers','Providers'),('/settings','Settings')])]
-    return '<nav aria-label="Main">'+''.join(f'<div class=g><span>{g}</span>'+''.join(link(u,l) for u,l in items)+'</div>' for g,items in groups)+'</nav>'
+    primary=[('/','Dashboard'),('/providers','Providers'),('/models','Models'),('/clients','Clients'),('/policy','Rules'),('/observability','Observability'),('/changes','Changes'),('/backup','Backup'),('/settings','Settings')]
+    tools=[('/review','Route review'),('/approvals','Awaiting approval'),('/pricing','Pricing'),('/capabilities','Capabilities')]
+    return ('<nav aria-label="Main"><div class=g>'+''.join(link(u,l) for u,l in primary)+'</div>'
+            '<div class="g tools"><span>Tools</span>'+''.join(link(u,l) for u,l in tools)+'</div></nav>')
 
 def escape(value):
     return html.escape(str(value),quote=True)
@@ -254,7 +296,7 @@ async def providers(req:Request):
     catalog=await catalog_data()
     rows=[(k,len(catalog[k]["models"]) if k in catalog and "models" in catalog[k] else "Unknown",counts[k],enabled[k],', '.join(sorted({str(m.get('lane','')) for m in models if m['provider']==k}))) for k in sorted(counts)]
     options=''.join(f'<option>{k}</option>' for k in sorted(endpoints))
-    probe=f"""<h2>Check a provider connection</h2><form method=post action="/providers/probe">
+    probe=f"""<h2>Check a provider connection</h2><form class=filters method=post action="/providers/probe">
     <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
     <label>Provider API key<input required type=password name=key autocomplete=off></label>
     <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
@@ -305,7 +347,31 @@ async def models(req:Request,q:str='',provider:str='',p:int=1):
 async def clients_screen(req:Request):
     if not private(req):return signin()
     rows=[(c['id'],', '.join(c.get('lanes',[])),c.get('daily_target_usd','—'),'Yes' if c.get('premium_allowed') else 'No',', '.join(c.get('sensitive_cleared_providers',[])) or 'None') for c in inventory('clients')]
-    return page('Clients',nav('/clients')+'<p><a href=/policy>Manage cost warnings and routing rules</a></p>'+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
+    try:warns=operator_policy.current()[1]['warnings']
+    except (OSError,KeyError,ValueError,NameError):warns={}
+    rows=[r[:3]+(warns.get(r[0],'not set'),)+r[3:] for r in rows]
+    note='<p>Both amounts are USD per day and only raise alerts. Neither blocks a request. Change warnings and routing preferences on <a href=/policy>Rules</a>.</p>'
+    return page('Clients',nav('/clients')+note+table(['Client','Lanes','Daily target (alert only)','Cost warning (alert only)','Premium','Sensitive-cleared providers'],rows))
+
+def planned(title,current,spec,links):
+    return page(title,nav('/'+links)+f'<p class=empty>Planned. {spec}</p><h2>What exists today</h2>{current}')
+
+@app.get('/changes')
+async def changes_screen(req:Request):
+    if not private(req):return signin()
+    try:version=operator_policy.current()[0]
+    except (OSError,ValueError,NameError):version='unknown'
+    return planned('Changes',f'<ul><li>Routing rules and cost warnings keep numbered revisions, with preview and rollback, on <a href=/policy>Rules</a> (active revision {escape(version)}).</li><li>Provider keys keep one previous key for undo on <a href=/settings/keys>API keys</a>.</li></ul>','The audit log of every change and the list of snapshots with restore (GUI-SPEC section 8) are not built yet.','changes')
+
+@app.get('/backup')
+async def backup_screen(req:Request):
+    if not private(req):return signin()
+    return planned('Backup','<ul><li>The model keeper keeps registry backups in its own data volume.</li><li>Console sign-in data lives in the console-data volume.</li></ul>','Export and import of state, config and checksums (GUI-SPEC section 9) are not built yet. Secrets will be excluded by default.','backup')
+
+@app.get('/capabilities')
+async def capabilities_screen(req:Request):
+    if not private(req):return signin()
+    return planned('Capabilities','<ul><li>Chat routing, tool-aware routing and task quality scores are live on <a href=/models>Models</a> and <a href=/pricing>Pricing</a>.</li></ul>','Routing by task and modality (OCR, speech, vision, embeddings, media jobs) is the backlog roadmap in Issue 40. Nothing here is enabled or authorised.','capabilities')
 
 @app.get('/observability')
 async def observability(req:Request):
@@ -655,6 +721,11 @@ import operator_policy
 from decimal import Decimal, InvalidOperation
 
 
+LOCKED = """<h2>Locked constraints</h2><ul class=locked>
+<li>Sensitive traffic only reaches providers cleared for it. No rule or pin changes that.</li>
+<li>A pin never serves a disabled model, and never carries sensitive traffic to an uncleared provider (that request is refused, not rerouted).</li>
+<li>Daily amounts here are warnings. The router never refuses a request for budget reasons.</li></ul>"""
+
 def policy_options(values):
     return ''.join(f'<option>{escape(value)}</option>' for value in values)
 
@@ -677,7 +748,7 @@ def policy_screen(req: Request):
                      empty='No cost warnings set yet. Warnings alert you; they never block a request.')
     content = f"""<p>Active revision {version} <small>(each saved change creates a new revision you can restore)</small></p><h2>Cost warnings</h2>{warnings}
 {common}<input type=hidden name=action value=warning>{client_field}
-<label>Daily spend warning in USD<input name=amount type=number min=0.01 step=0.01 required></label>
+<label>Daily spend warning in USD (alert only)<input name=amount type=number min=0.01 step=0.01 required></label>
 <button>Preview warning</button></form><h2>Routing rules</h2>{rules}
 <p>New rules take first priority. Preferences apply to eligible models within the selected lane and quality floor. Explicit pins and sticky sessions retain precedence.</p>
 {common}<input type=hidden name=action value=rule>{client_field}
@@ -688,7 +759,7 @@ def policy_screen(req: Request):
         content += f"""{common}<input type=hidden name=action value=rollback>
 <label>Restore revision<input type=number min=0 max={version-1} name=restore required></label>
 <button>Preview rollback</button></form>"""
-    return page('Policy', nav('/policy') + content)
+    return page('Rules', nav('/policy') + LOCKED + content)
 
 
 def proposed_policy(fields):

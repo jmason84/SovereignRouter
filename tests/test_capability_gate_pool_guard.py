@@ -65,6 +65,27 @@ def test_image_request_only_reaches_vision_entries(tmp_path):
                    for c in calls if c["model"] in entries)
 
 
+def test_image_request_candidates_are_capable_and_cost_ordered(tmp_path):
+    """Deterministic version of the rule: every candidate for an image
+    request can see images, and none is ranked behind a pricier paid
+    candidate of the same lane (free first, else cheapest capable)."""
+    app, _ = build_recording_app(tmp_path, _ok)
+    entries = {e.id: e for e in app.state.registry.entries}
+    with TestClient(app) as client:
+        r = _shadow(client, "hermes", {"model": "auto", "messages": [IMG]})
+    cands = r["candidates"]
+    assert cands, "fixture should leave at least one vision candidate"
+    assert all(entries[c["model"]].supports_vision for c in cands)
+    lanes = [c["lane"] for c in cands]
+    free = [i for i, l in enumerate(lanes) if l not in ("paid", "premium")]
+    paid = [i for i, l in enumerate(lanes) if l == "paid"]
+    if free and paid:
+        assert max(free) < min(paid)
+    costs = [c["estimated_cost_usd"] for c in cands if c["lane"] == "paid"]
+    assert costs == sorted(costs)
+    assert r["would_route_to"]["model"] == cands[0]["model"]
+
+
 def test_vision_skip_reason_and_gate_off(tmp_path):
     app, _ = build_recording_app(tmp_path, _ok)
     with TestClient(app) as client:

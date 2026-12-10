@@ -101,8 +101,8 @@ def test_kilo_beam_trains_on_prompts_and_probe():
 def test_enabled_count_unchanged():
     # 78 at the v0.10.8 import; the 2026-12-01 registry fix list
     # disabled eight dead entries (none of them imports): 70.
-    assert sum(1 for e in REG.entries if e.enabled) == 70
-    assert len(REG.entries) == 111
+    assert sum(1 for e in REG.entries if e.enabled) == 105  # 70 at the v0.10.7/v0.10.8 imports; 105 after the 2026-12-09 Tier-1 + keeper sync (53 Tier-1 adds + 6 keeper adds, flint-free disabled)
+    assert len(REG.entries) == 170  # +59 sync 2026-12-09 (53 Tier-1 import adds + 6 keeper adds, flint-free disabled; 170 entries / 105 enabled)
 
 
 # ----------------------------------------------------------------------

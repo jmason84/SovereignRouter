@@ -57,7 +57,7 @@ def _fail(entry, status, body="", headers=None, transport=False):
 
 def test_pool_derivation_covers_registry_exactly_once():
     pools = {e.id: pool_for(e) for e in REG.entries}
-    assert len(pools) == len(REG.entries) == 111  # +12 disabled v0.10.7 imports, +1 disabled v0.10.8
+    assert len(pools) == len(REG.entries) == 170  # +12 disabled v0.10.7 imports, +1 disabled v0.10.8; +59 sync 2026-12-09 (53 Tier-1 import adds + 6 keeper adds, flint-free disabled; 170 entries / 105 enabled)
     assert all(p.id and p.unit in ("requests", "tokens", "neurons")
                for p in pools.values())
 
@@ -72,7 +72,9 @@ def test_openrouter_free_pool_membership_and_inheritance():
     # 14 at phase 2; +2 on 2026-11-15 (ling-3.2-flash-free and
     # particle-1-free joined the shared :free pool — pool derivation
     # covers disabled entries too; both shipped disabled).
-    assert len(members) == 16
+    # +4 on 2026-12-09 (Tier-1 import + keeper sync: muse-ember-1.1-free,
+    # flint-v1.1-free, toolcall-free, flint-latest-free joined the pool).
+    assert len(members) == 20
     # NEW-01: the virtual router inherits the pool.
     assert "openrouter/free-router" in members
     assert pool_for(_entry("openrouter/free-router")).unit == "requests"

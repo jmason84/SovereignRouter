@@ -271,6 +271,37 @@ FIXLIST_20261201_DISABLED_IDS = (
     "nrouter/amazon-nova-lite-v1", "nrouter/qwen3-32b",
     "nrouter/qwen3-coder-480b-a35b", "nrouter/llama-3.3-70b-instruct",
 )
+# 2026-12-09 (Tier-1 catalog import, owner's order): 53 Tier-1 rows
+# added; 23 shipped DISABLED on probe evidence (each registry note is
+# dated and states the class) — 14 UnoRouter routes consent-blocked
+# (consent_required, never accepted on the owner's behalf), 5
+# gemma-4-26b persona variants free-allowance saturated (429 on both
+# probe rounds, inconclusive), 3 upstream-dead/saturated (503 on both
+# rounds), 1 posture hold (kilo/glyph-cluster — probes passed; the
+# Dec-1 data-posture exclusion is the owner's call). Plus the
+# delisting disable: openrouter/flint-free's upstream slug
+# (recursive/flint-v1.0:free) was re-verified ABSENT from the live
+# OpenRouter catalog; flint-v1.1-free is its enabled successor.
+TIER1_20261209_DISABLED_IDS = (
+    "kilo/glyph-cluster",
+    "unorouter/command-a-plus-05-2026", "unorouter/minimax-m2.7",
+    "unorouter/solar-pro4",
+    "unorouter/gemini-2.5-flash", "unorouter/gemini-2.5-flash-lite",
+    "unorouter/gemini-3-flash", "unorouter/gemini-3.8-flash",
+    "unorouter/gemma-4-26b", "unorouter/mistral-small",
+    "unorouter/qwen2.5-coder-32b", "unorouter/qwen3-235b",
+    "unorouter/llama-3.1-8b", "unorouter/llama-3.2-11b-vision",
+    "unorouter/qwen2.5-vl-7b-instruct-awq",
+    "unorouter/nemotron-sea-lion-v4.8-120b-a12b",
+    "unorouter/qwen-sea-lion-v4-32b-it",
+    "unorouter/qwen-sea-lion-v4.5-27b-it",
+    "unorouter/gemma-4-26b-a4b-it-chimerax",
+    "unorouter/gemma-4-26b-a4b-it-darksoul",
+    "unorouter/gemma-4-26b-a4b-it-luminous",
+    "unorouter/gemma-4-26b-a4b-it-meromero",
+    "unorouter/gemma-4-26b-a4b-it-moonlight",
+    "openrouter/flint-free",
+)
 # Every entry whose provider posture was reviewed and NOT cleared for
 # sensitive traffic. The gateway drops these for sensitive turns in
 # every pass, pins included (gateway v0.5.6+).
@@ -317,6 +348,20 @@ SENSITIVE_EXCLUDED_IDS = (
     # v0.10.7 (2026-11-27): the HF Qwen3-Coder import inherits the
     # provider-wide HF flag (shipped disabled).
     "huggingface/qwen3-coder-480b",
+    # 2026-12-09 (Tier-1 import): the 21 new Mistral paid routes
+    # inherit the provider-wide Mistral flag of their siblings
+    # (posture reviewed at import; none owner-cleared).
+    "mistral/codestral-2508", "mistral/magistral-medium-latest",
+    "mistral/magistral-small-latest", "mistral/ministral-14b-2512",
+    "mistral/ministral-14b-latest", "mistral/ministral-3b-2512",
+    "mistral/ministral-3b-latest", "mistral/ministral-8b-2512",
+    "mistral/mistral-code-fim-latest", "mistral/mistral-code-latest",
+    "mistral/mistral-large-2512", "mistral/mistral-large-4",
+    "mistral/mistral-large-4-0", "mistral/mistral-medium-2604",
+    "mistral/mistral-medium-3", "mistral/mistral-medium-3-5",
+    "mistral/mistral-medium-3.5", "mistral/mistral-small-2603",
+    "mistral/mistral-vibe-cli-fast", "mistral/mistral-vibe-cli-latest",
+    "mistral/mistral-vibe-cli-with-tools",
 )
 ALL_PROVIDER_KEYS = {p: "fake" for p in {e.provider for e in REG.entries}}
 
@@ -364,8 +409,8 @@ def test_entry_raw_json_required_keys(entry):
 
 
 def test_registry_counts_and_unique_ids():
-    assert len(REG.entries) == 111
-    assert len(BY_ID) == 111  # ids unique (loader also enforces)
+    assert len(REG.entries) == 170
+    assert len(BY_ID) == 170  # ids unique (loader also enforces)
     # 2026-11-27 (v0.10.8): +1 orcarouter route, disabled. (v0.10.7 model import: +12 routes, all disabled;
     # the enabled count is unchanged.
     # 73 enabled at 81 entries; 2026-11-15 added 7 disabled routes
@@ -384,7 +429,11 @@ def test_registry_counts_and_unique_ids():
     # (meta x3, ollama, novita) disabled: 98 - 20 = 78.
     # 2026-12-01 (registry fix list): eight more dead entries
     # disabled (see FIXLIST_20261201_DISABLED_IDS): 111 - 41 = 70.
-    assert sum(1 for e in REG.entries if e.enabled) == 70
+    # 2026-12-09 (Tier-1 import + keeper sync): +59 entries (53
+    # Tier-1 adds + 6 keeper adds); 24 of the adds shipped disabled
+    # and flint-free was disabled on its upstream delisting (see
+    # TIER1_20261209_DISABLED_IDS): 170 - 65 = 105.
+    assert sum(1 for e in REG.entries if e.enabled) == 105
 
 
 def test_registry_get_by_id_is_exact_for_every_entry():
@@ -413,7 +462,8 @@ def test_disabled_entries_are_exactly_the_known_set():
         set(NOV15_DISABLED_IDS) | set(V091_DISABLED_IDS) | \
         set(NROUTER_DISABLED_IDS) | set(V0102_DISABLED_IDS) | \
         set(V0103_DISABLED_IDS) | set(V0107_IMPORT_DISABLED_IDS) | \
-        set(V0108_DISABLED_IDS) | set(FIXLIST_20261201_DISABLED_IDS)
+        set(V0108_DISABLED_IDS) | set(FIXLIST_20261201_DISABLED_IDS) | \
+        set(TIER1_20261209_DISABLED_IDS)
     # the siliconflow entry is a duplicate ROUTE, not a distinct
     # model: DeepSeek V4 Pro is still reachable via the direct entry
     assert BY_ID["siliconflow/deepseek-v4-pro"].model == \
@@ -583,7 +633,9 @@ FREE20_ENTRIES = {
     "openrouter/nemotron-3-nano-omni-free": ("public-only-free", True, 256000),
     "openrouter/inkling-2-small-free": ("public-only-free", False, 1048576),
     "openrouter/ernie-5.5-flash-free": ("public-only-free", True, 1024000),
-    "openrouter/flint-free": ("public-only-free", True, 262144),
+    # disabled 2026-12-09: upstream slug delisted (see
+    # TIER1_20261209_DISABLED_IDS); flint-v1.1-free succeeds it
+    "openrouter/flint-free": ("public-only-free", False, 262144),
     "openrouter/lfm-3-1.7b-free": ("public-only-free", True, 262144),
     # disabled 2026-11-15: the upstream model id was deleted
     "openrouter/lfm-2.5-2.6b-free": ("public-only-free", False, 65536),
@@ -1061,7 +1113,8 @@ PIN_CASES = {
     "openrouter/nemotron-3.5-lightning-free": "hermes",
     "openrouter/nemotron-3-nano-omni-free": "hermes",
     "openrouter/ernie-5.5-flash-free": "hermes",
-    "openrouter/flint-free": "hermes",
+    # openrouter/flint-free left this map 2026-12-09: disabled on
+    # upstream delisting — a disabled route has no serve to pin
     "openrouter/lfm-3-1.7b-free": "hermes",
     # openrouter/lfm-2.5-2.6b-free left this map 2026-11-15: disabled
     # (upstream model id deleted) — a disabled route has no serve to pin

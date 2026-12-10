@@ -133,10 +133,13 @@ def test_sensitive_spillway_skips_flagged_to_next_paid(tmp_path):
     # model (deepseek-v4-pro) — SF is never attempted upstream.
     # (Phase 2, 2026-11-12, added two more unflagged DeepInfra rungs
     # ahead of V4 Pro; they join the disable list.)
+    # (2026-12-09: the Tier-1 import added deepseek/deepseek-flash as
+    # a new unflagged rung ahead of V4 Pro; it joins the disable list.)
     reg = _registry_variant(
         tmp_path, disable=("deepinfra/deepseek-v4-flash",
                            "deepinfra/gpt-oss-120b",
                            "deepinfra/deepseek-v4-flash-0731",
+                           "deepseek/deepseek-flash",
                            "ollama/gpt-oss-120b"),
         groq_tpm=8000)  # free TPM-exhausted premise (2026-11-09)
     app, calls = build_recording_app(tmp_path, _ok_handler,
@@ -254,6 +257,23 @@ PHASE2_PAID_IDS = (
     "cerebras/qwen-3.8-27b", "meta/muse-spark-1.2",
 )
 
+# 2026-12-09 (Tier-1 import): the 22 new paid routes (21 Mistral +
+# deepseek/deepseek-flash), disabled in variants that pin the older
+# comparison order — same treatment as PHASE2_PAID_IDS.
+TIER1_PAID_IDS = (
+    "mistral/codestral-2508", "mistral/magistral-medium-latest",
+    "mistral/magistral-small-latest", "mistral/ministral-14b-2512",
+    "mistral/ministral-14b-latest", "mistral/ministral-3b-2512",
+    "mistral/ministral-3b-latest", "mistral/ministral-8b-2512",
+    "mistral/mistral-code-fim-latest", "mistral/mistral-code-latest",
+    "mistral/mistral-large-2512", "mistral/mistral-large-4",
+    "mistral/mistral-large-4-0", "mistral/mistral-medium-2604",
+    "mistral/mistral-medium-3", "mistral/mistral-medium-3-5",
+    "mistral/mistral-medium-3.5", "mistral/mistral-small-2603",
+    "mistral/mistral-vibe-cli-fast", "mistral/mistral-vibe-cli-latest",
+    "mistral/mistral-vibe-cli-with-tools", "deepseek/deepseek-flash",
+)
+
 
 def test_non_sensitive_cost_order_position(tmp_path):
     # Premise 'free is TPM-out' uses the 8k Groq TPM variant
@@ -303,7 +323,8 @@ def test_non_sensitive_failover_reaches_siliconflow_third(tmp_path):
 
     # v0.10.3 premise: ollama re-enabled in the variant (disabled in
     # production — see test_non_sensitive_cost_order_position).
-    reg = _registry_variant(tmp_path, disable=PHASE2_PAID_IDS,
+    reg = _registry_variant(tmp_path,
+                            disable=PHASE2_PAID_IDS + TIER1_PAID_IDS,
                             enable=("ollama/gpt-oss-120b",),
                             groq_tpm=8000)
     app, calls = build_recording_app(tmp_path, fail_two,

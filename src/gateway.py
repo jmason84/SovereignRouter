@@ -99,6 +99,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from classifier import REQUIRED_QUALITY, Classifier
+import operator_policy
 from clients import ALIASES, ClientPolicy, ClientStore, extract_bearer_key, load_clients
 from governor import EmergencyConfig, Governor
 from pools import (DemotionTracker, classify_failure, classify_hang,
@@ -2133,6 +2134,13 @@ def create_app(config: Optional[GatewayConfig] = None,
                          if _selection_quality(c, task_class, bool(tools)) == 4]
             if exact:
                 candidates = exact
+        policy = operator_policy.effective()
+        preferred = operator_policy.preference(policy, client.id, task_class)
+        trial = body.get("operator_rule_preview")
+        if isinstance(trial, dict) and trial.get("task") in ("*", task_class):
+            preferred = trial.get("model")
+        operator_policy.prioritize(candidates, preferred, _held,
+                                   lambda entry: _selection_quality(entry, task_class, bool(tools)))
         candidates, pin_blocked = apply_pin(
             candidates, explicit_entry, client, data_class, paid_off_reason)
         if pin_blocked:
@@ -2175,6 +2183,7 @@ def create_app(config: Optional[GatewayConfig] = None,
                 tiered = {"error": "tier_shadow_error"}
         return {
             "shadow": True,
+            "operator_policy_preview": isinstance(trial, dict),
             "tiered_shadow": tiered,
             "client": client.id,
             "requested_model": requested_model,
@@ -2414,6 +2423,9 @@ def create_app(config: Optional[GatewayConfig] = None,
                         skipped.append({"model": c.id,
                                         "reason": "conversation_tool_errors"})
                 candidates = kept
+        operator_policy.prioritize(
+            candidates, operator_policy.preference(operator_policy.effective(), client.id, task_class),
+            _held, lambda entry: _selection_quality(entry, task_class, bool(tools)))
         candidates, pin_blocked = apply_pin(
             candidates, explicit_entry, client, data_class, paid_off_reason)
         if pin_blocked:

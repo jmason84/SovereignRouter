@@ -162,7 +162,7 @@ def nav(current=None):
         active = ' aria-current="page"' if url == current else ''
         return f'<a href="{url}"{active}>{label}</a>'
 
-    return '<nav aria-label="Main">'+''.join(link(url,label) for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
+    return '<nav aria-label="Main">'+''.join(link(url,label) for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/policy','Policy'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
 
 def escape(value):
     return html.escape(str(value),quote=True)
@@ -269,7 +269,7 @@ async def models(req:Request,q:str='',provider:str=''):
 async def clients_screen(req:Request):
     if not private(req):return signin()
     rows=[(c['id'],', '.join(c.get('lanes',[])),c.get('daily_target_usd','—'),'Yes' if c.get('premium_allowed') else 'No',', '.join(c.get('sensitive_cleared_providers',[])) or 'None') for c in inventory('clients')]
-    return page('Clients',nav('/clients')+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
+    return page('Clients',nav('/clients')+'<p><a href=/policy>Manage cost warnings and routing rules</a></p>'+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
 
 @app.get('/observability')
 async def observability(req:Request):
@@ -611,3 +611,111 @@ async def approve_models(req:Request):
     temporary.chmod(0o644)  # the keeper runs as another user and only reads
     os.replace(temporary,APPROVALS)
     return page('Approved',nav()+f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'+back)
+
+# The policy volume contains owner policy only. Client credentials stay in inventory.
+import operator_policy
+from decimal import Decimal, InvalidOperation
+
+
+def policy_options(values):
+    return ''.join(f'<option>{escape(value)}</option>' for value in values)
+
+
+@app.get('/policy')
+def policy_screen(req: Request):
+    row = private(req)
+    if not row:
+        return signin()
+    version, active = operator_policy.current()
+    clients = policy_options(c['id'] for c in inventory('clients'))
+    models = policy_options(sorted(m['id'] for m in inventory('registry') if m.get('enabled', True)))
+    token = hidden(row[0]) + f'<input type=hidden name=base value="{version}">'
+    client_field = f'<label>Client<select name=client>{clients}</select></label>'
+    common = f'<form method=post action=/policy/preview>{token}'
+    rules = table(['Priority', 'Client', 'Task', 'Preferred eligible model'],
+                  [(i, r['client'], r['task'], r['model']) for i,r in enumerate(active['rules'],1)])
+    warnings = table(['Client', 'Daily warning (USD)'], sorted(active['warnings'].items()))
+    content = f"""<p>Active revision {version}</p><h2>Cost warnings</h2>{warnings}
+{common}<input type=hidden name=action value=warning>{client_field}
+<label>Daily spend warning in USD<input name=amount type=number min=0.01 step=0.01 required></label>
+<button>Preview warning</button></form><h2>Routing rules</h2>{rules}
+<p>New rules take first priority. Preferences apply to eligible models within the selected lane and quality floor. Explicit pins and sticky sessions retain precedence.</p>
+{common}<input type=hidden name=action value=rule>{client_field}
+<label>Task<select name=task>{policy_options(operator_policy.TASKS)}</select></label>
+<label>Preferred model<select name=model>{models}</select></label>
+<button>Preview rule</button></form>"""
+    if version:
+        content += f"""{common}<input type=hidden name=action value=rollback>
+<label>Restore revision<input type=number min=0 max={version-1} name=restore required></label>
+<button>Preview rollback</button></form>"""
+    return page('Policy', nav('/policy') + content)
+
+
+def proposed_policy(fields):
+    base, policy = operator_policy.current()
+    if int(fields['base']) != base:
+        raise ValueError('The active revision changed. Reload Policy.')
+    action = fields['action']
+    if action == 'rollback':
+        revision = int(fields['restore'])
+        if not 0 <= revision < base:
+            raise ValueError('Choose an earlier revision.')
+        return base, policy, revision, f'Restore all warnings and rules from revision {revision}.'
+    client = fields['client']
+    if client not in {c['id'] for c in inventory('clients')}:
+        raise ValueError('Unknown client.')
+    if action == 'warning':
+        amount = Decimal(fields['amount'])
+        if not amount.is_finite() or not Decimal('0.01') <= amount <= Decimal('1000000000') or amount != amount.quantize(Decimal('0.01')):
+            raise ValueError('Enter a positive USD amount with at most two decimal places.')
+        policy['warnings'][client] = float(amount)
+        return base, policy, None, f'Warn when {client} reaches USD {amount:.2f} in a gateway accounting day. Traffic continues.'
+    if action != 'rule':
+        raise ValueError('Unknown change.')
+    task, model = fields['task'], fields['model']
+    if task not in operator_policy.TASKS or model not in {m['id'] for m in inventory('registry') if m.get('enabled', True)}:
+        raise ValueError('Choose an available task and enabled model.')
+    policy['rules'] = [dict(client=client, task=task, model=model)] + [
+        r for r in policy['rules'] if (r['client'], r['task']) != (client, task)]
+    return base, policy, None, f'Prefer {model} for {client} when task matches {task}.'
+
+
+@app.post('/policy/{operation}')
+async def policy_change(req: Request, operation: str):
+    signed = await signed_form(req)
+    if not isinstance(signed, tuple):
+        return signed
+    _, csrf, fields = signed
+    try:
+        base, policy, restore, summary = proposed_policy(fields)
+        if operation == 'apply':
+            problem_page = password_problem(confirm_password(fields.get('password','')), '/policy')
+            if problem_page:
+                return problem_page
+            operator_policy.commit(base, policy, restore)
+            return RedirectResponse('/policy',303)
+        if operation not in ('preview','test'):
+            raise ValueError('Unknown action.')
+        carry = hidden(csrf) + ''.join(
+            f'<input type=hidden name="{k}" value="{escape(fields[k])}">'
+            for k in ('base','action','client','task','model','amount','restore') if k in fields)
+        content = f'<p>{escape(summary)}</p>'
+        if fields['action'] == 'rule':
+            if operation == 'test':
+                payload = dict(model='auto', messages=[dict(role='user', content=fields['sample'])],
+                               operator_rule_preview=dict(model=fields['model'],task=fields['task']))
+                request = urllib.request.Request(os.environ.get('POLICY_SHADOW_URL','http://192.168.0.166:6075/v1/shadow'),
+                    data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+fields['client_key']})
+                with await asyncio.to_thread(urllib.request.urlopen, request, timeout=12) as response:
+                    trace = json.loads(response.read(2_000_000))
+                if trace.get('client') != fields['client'] or trace.get('operator_policy_preview') is not True:
+                    raise ValueError('Check the client key and gateway policy-preview version.')
+                content += '<h2>Shadow decision</h2>'+table(['Task','Chosen model','Data class'],[
+                    (trace['task_class'], (trace.get('would_route_to') or {}).get('model','No eligible route'), trace['data_class'])])
+                content += table(['Skipped model','Reason'],[(x['model'],x['reason']) for x in trace['skipped']])
+            content += f'<form method=post action=/policy/test>{carry}<label>Sample request<input name=sample required></label><label>Client API key<input type=password name=client_key required autocomplete=off></label><button>Test route without inference</button></form>'
+        content += f'<form method=post action=/policy/apply>{carry}{PASSWORD_FIELD}<button>Apply revision</button></form>'
+        return page('Preview policy change', nav('/policy') + content)
+    except (KeyError, ValueError, InvalidOperation, OSError, sqlite3.Error) as exc:
+        detail = str(exc) if type(exc) is ValueError else 'Check the submitted fields, policy volume and gateway availability.'
+        return page('Policy change failed', nav('/policy') + f'<p>{escape(detail)}</p>', 400)

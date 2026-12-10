@@ -43,6 +43,7 @@ services:
       # Dockerfile serves on 6075. Classifier timeout is fixed at 1.5 s in
       # classifier.py (SIDECAR_TIMEOUT_S) — routing falls back to rules.
       SOVEREIGN_STATE_DIR: "/app/state"
+      OPERATOR_POLICY_DB: "/app/state/operator-policy/policy.sqlite"
       SOVEREIGN_SIDECAR_URL: "http://classifier:${CLASSIFIER_INTERNAL_PORT:-8080}"
       # Emergency paid-lane switch: OFF until owner decision #1 (DECISIONS.md).
       SOVEREIGN_EMERGENCY_SWITCH: "${SOVEREIGN_EMERGENCY_SWITCH:-1}"

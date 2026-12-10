@@ -1,6 +1,12 @@
 # J-2 Review Packet — breaker / demotion enforcement authority
 
-**Decision J-2 (OPEN, owner's):** whether the router's observe-only
+> **RULED 2026-12-09: yes.** The owner approved enforcement: failing models
+> rest and are skipped, repeat failures lengthen the rest up to 4 hours, a
+> success restores them, and a resting model is still used if it is the only
+> option. Shipped in v0.15.0; behaviour in `docs/FAILOVER.md`. The text below
+> is the evidence record as written before the ruling.
+
+**Decision J-2 (open when this packet was written):** whether the router's observe-only
 failure memory (`would_demote` annotations in the v0.8.0 attempt ledger)
 gains bounded enforcement authority — demoting or cooling entries on
 classified failure evidence without a human in the loop. The v0.8.2

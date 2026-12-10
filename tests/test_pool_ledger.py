@@ -1,11 +1,10 @@
 """v0.8.0 — pool ledger & failure memory (Cycle 1 aspect E, release R2).
 
-Data layer, OBSERVE-ONLY: the attempt ledger records every upstream
-attempt (serves included, failures classified), pools are derived
-from the evaluation taxonomy, and the demotion tracker computes what
-selection WOULD demote. Nothing here may change a routing decision —
-the final test in this file proves selection ignores the tracker.
-Enforcement is decision J-2, still the owner's.
+Data layer: the attempt ledger records every upstream attempt (serves
+included, failures classified), pools are derived from the evaluation
+taxonomy, and the demotion tracker computes what is demoted. Shipped
+observe-only in v0.8.0; enforced since v0.15.0 (decision J-2, owner
+ruling 2026-12-09) — enforcement is covered in test_breaker_enforce.py.
 
 Shapes covered (from the handoff evaluations): TEST-03 (model-scoped
 429 stays model-scoped), TEST-04 (pool-exhaustion signal scopes to
@@ -288,7 +287,7 @@ def test_attempt_ledger_roundtrip(tmp_path):
 
 
 # ----------------------------------------------------------------------
-# gateway integration: attempts land in the ledger; selection ignores it
+# gateway integration: attempts land in the ledger
 # ----------------------------------------------------------------------
 
 def test_gateway_records_failed_and_served_attempts(tmp_path):
@@ -339,9 +338,9 @@ def test_gateway_account_dead_attempt_annotates_route_record(tmp_path):
     assert json.loads(rows[0]["would_demote"])[0]["target"] == "groq"
 
 
-def test_selection_ignores_demotion_state_observe_only(tmp_path):
-    # The same model that just 429'd (and was annotated would_demote)
-    # serves the very next clean request: v0.8.0 changes NO routing.
+def test_explicit_pin_overrides_a_resting_model(tmp_path):
+    # J-2 reorders auto-selection only: a caller who names the model
+    # that just 429'd still gets it.
     app = build_app(tmp_path)
     with TestClient(app) as client:
         r1 = client.post(

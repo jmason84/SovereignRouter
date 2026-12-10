@@ -1,0 +1,10 @@
+a4b4f99f764cb78ca1919811f18b984d42367f977ec0338132f55ee749d213f6  ./README.md
+76577e9ab9ba57e7357146b17fdd68da62fa978aff2a031c8fb22740fca50962  ./deploy/compose.yaml
+ae2e06888c1e4e637da573fc7827c1d3c9e5773248da8c6dd30591abe7a6fd54  ./evidence/discovery-counts.json
+bcd6f9d119ebe23588065227b19770d8cdb9c3b4d7525cedf62b33304a6a5412  ./evidence/nginx.running.conf
+90545d2f556ad37f03192ad3adb30896a241030ac186f3cc4c7cdc16e50cedf9  ./evidence/review.json
+945586c4ecf172fd840c37bad0931fe9963061d33b662c42d54f3a27976e8b27  ./evidence/runtime.txt
+f51f81422c666dca2d21ac5d9c7bdf2258a5b51e66751c21ae912f9475b55a2c  ./src/discovery.py
+2313009ff5fed8caa30aa03e4da32d6c30156a4c46fa34a6472bed5f1feab6ad  ./src/router_ui.py
+a0f31823eee82e517691cef7d86811e6d7903f72e923a04386f28626f2aae95c  ./tests/public_smoke.py
+720529d81ab02cf3788cefc331f4281ce65a4d66c1afcf2e5f3726e6ce757f81  ./tests/verify_bundle.py

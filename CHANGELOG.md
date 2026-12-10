@@ -7,6 +7,22 @@ reports its version at `GET /health` (`version` field) and in the
 `X-Sovereign-*` response metadata. The routing *policy* history lives in
 `docs/ROUTING-PRINCIPLES.md`; incident detail in `docs/incidents/`.
 
+## v0.15.0 (2026-12-09)
+
+Decision J-2 ruled yes by the owner: failure memory now acts.
+
+- Models, shared pools and providers that are erroring rest, and selection tries healthy entries first. Resting entries are reordered, never removed.
+- One probe at a time; failed probes double the rest up to 4 h; a success restores.
+- Sticky sessions and the free-to-paid step-up skip resting models.
+- `GET /health` reports `breaker`; `SOVEREIGN_BREAKER_ENFORCE=0` turns enforcement off.
+- Details and known limits: `docs/FAILOVER.md`.
+
+## v0.14.0 (2026-12-09)
+
+- `public_data_only` registry flag: the route serves only `data_class=public` requests, pinned or not.
+- The gateway reloads the registry when the file changes.
+- Model keeper, grader and New models page in the console (see console/README.md).
+
 ## [Unreleased]
 
 ### Added — v0.13.0 upstream slow-response (dribble) cutoff (2026-12-01; gateway VERSION 0.13.0)

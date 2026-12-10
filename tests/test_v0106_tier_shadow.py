@@ -290,4 +290,4 @@ def test_shadow_error_never_breaks_serving(tmp_path, monkeypatch):
 
 
 def test_version():
-    assert gateway.VERSION == "0.13.0"  # v0.13.0 (upstream slow-response cutoff, issue #35 follow-up) on v0.12.0 (upstream hang cutoff, issue #35) on v0.11.0 (quality-first routing: tool-turn free floor, sticky no-resurrect, free-attempt step-up, scope breaker) on top of v0.10.11 (burst spreading, PII on by default) + v0.10.10 (PII detectors, log-only by default) + v0.10.9 (stress hardening) on top of the v0.10.7 consolidated release, which carries the v0.10.6 tier shadow
+    assert gateway.VERSION == "0.15.0"  # v0.15.0: resting entries enforced (J-2) on v0.14.0: public-data-only entries and registry reload on change, on v0.13.0 (upstream slow-response cutoff, issue #35 follow-up) on v0.12.0 (upstream hang cutoff, issue #35) on v0.11.0 (quality-first routing: tool-turn free floor, sticky no-resurrect, free-attempt step-up, scope breaker) on top of v0.10.11 (burst spreading, PII on by default) + v0.10.10 (PII detectors, log-only by default) + v0.10.9 (stress hardening) on top of the v0.10.7 consolidated release, which carries the v0.10.6 tier shadow

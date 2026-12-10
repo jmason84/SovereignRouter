@@ -1,0 +1,721 @@
+"""Sovereign Router operator console.
+
+Reads the router inventory read-only. The one thing it can change on the router
+is a provider key, and only through the separate key writer (keywriter.py).
+"""
+import hashlib
+import hmac
+import html
+import json
+import os
+import secrets
+import socket
+import sqlite3
+import time
+import urllib.request
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
+
+from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind
+
+os.umask(0o077)
+data = Path(os.environ.get("UI_DATA", "/data"))
+# All access is from the one event loop thread, which need not be the importing one.
+db = sqlite3.connect(data / "auth.sqlite", isolation_level=None, check_same_thread=False)
+db.executescript("""
+CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY, salt BLOB, digest BLOB);
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT, created INTEGER, seen INTEGER);
+CREATE TABLE IF NOT EXISTS failures (at INTEGER);
+CREATE TABLE IF NOT EXISTS confirm_failures (at INTEGER);
+""")
+def digest(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024**2)
+
+if not db.execute("SELECT 1 FROM account").fetchone():
+    password_file = data / "initial-password"
+    if not password_file.exists():
+        password_file.write_text(secrets.token_urlsafe(30))
+    salt = os.urandom(16)
+    db.execute("INSERT INTO account VALUES(1,?,?)", (salt, digest(password_file.read_text().strip(), salt)))
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+origin = "https://router.launchcollective.org"
+cookie = "__Host-router"
+def page(title, content, status=200):
+    return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:1rem max(5vw,1rem);font-weight:700;letter-spacing:.02em}}header small{{margin-left:1rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,4vw,4rem)}}h1{{font-size:clamp(2rem,5vw,3.6rem);letter-spacing:-.045em;line-height:1.1;margin:0 0 1.3rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.3rem;padding:.4rem;border:1px solid var(--line);border-radius:.8rem;margin-bottom:2rem;background:var(--panel)}}nav a{{padding:.45rem .75rem;text-decoration:none;border-radius:.45rem;color:var(--soft)}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}@media(max-width:42rem){{nav{{flex-wrap:nowrap;overflow-x:auto}}nav a{{white-space:nowrap}}header small{{font-size:.8rem}}}}</style>
+<header>Sovereign Router<small>Launch Collective</small></header><main><h1>{title}</h1>{content}</main></html>""",status)
+
+@app.middleware("http")
+async def headers(req, call):
+    resp = await call(req)
+    resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+    return resp
+
+def session(req):
+    now = int(time.time())
+    db.execute("DELETE FROM sessions WHERE seen<? OR created<?",(now-1800,now-43200))
+    key = hashlib.sha256(req.cookies.get(cookie,"").encode()).hexdigest()
+    row = db.execute("SELECT csrf FROM sessions WHERE id=?",(key,)).fetchone()
+    if row:
+        db.execute("UPDATE sessions SET seen=? WHERE id=?",(now,key))
+    return key,row
+
+async def form(req):
+    if req.headers.get("origin") != origin or req.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
+        return {}
+    body = bytearray()
+    async for chunk in req.stream():
+        if len(body)+len(chunk)>8192:
+            return {}
+        body.extend(chunk)
+    return {k:v[0] for k,v in parse_qs(body.decode(errors="replace")).items()}
+
+@app.get("/login")
+def login_form():
+    return page("Sovereign Router",'<form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Sign in</button></form>')
+
+@app.post("/login")
+async def login(req:Request):
+    values = await form(req)
+    if not values:
+        return PlainTextResponse("Invalid form",403)
+    now=int(time.time())
+    db.execute("DELETE FROM failures WHERE at<?",(now-300,))
+    if db.execute("SELECT count(*) FROM failures").fetchone()[0]>=10:
+        return PlainTextResponse("Try again in five minutes",429)
+    salt,expected=db.execute("SELECT salt,digest FROM account").fetchone()
+    if not hmac.compare_digest(digest(values.get("password",""),salt),expected) or values.get("username")!="jordan":
+        db.execute("INSERT INTO failures VALUES(?)",(now,))
+        return page("Sign-in failed",'<a href="/login">Try again</a>',401)
+    token=secrets.token_urlsafe(32)
+    db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),secrets.token_urlsafe(32),now,now))
+    resp=RedirectResponse("/",303)
+    resp.set_cookie(cookie,token,max_age=43200,secure=True,httponly=True,samesite="strict",path="/")
+    return resp
+
+@app.get("/")
+async def dashboard(req:Request):
+    _,row=session(req)
+    if not row:
+        return RedirectResponse("/login",303)
+    import asyncio
+    def metrics():
+        with urllib.request.urlopen("http://192.168.0.166:9465/metrics", timeout=5) as response:
+            lines=response.read(4*1024*1024).decode().splitlines()
+        labels={"sovereign_requests_today":"Requests today","sovereign_tokens_today":"Tokens today","sovereign_exporter_up":"Exporter up"}
+        values={}
+        for line in lines:
+            parts=line.rsplit(None,1)
+            if len(parts)!=2:
+                continue
+            name=parts[0].split("{",1)[0]
+            if name in labels:
+                values[name]=values.get(name,0)+float(parts[1])
+        cards=[]
+        for name,label in labels.items():
+            value=values.get(name)
+            display="Unavailable" if value is None else f"{value:,.0f}"
+            if name=="sovereign_exporter_up":
+                label="Metrics exporter"
+                if value is not None:
+                    display="Online" if value==1 else "Offline"
+            cards.append(f"<div><dt>{label}</dt><dd>{display}</dd></div>")
+        return '<dl class="metrics">'+''.join(cards)+"</dl>"
+    try:
+        content=await asyncio.to_thread(metrics)
+    except (OSError, ValueError):
+        content="<p>Router metrics temporarily unavailable.</p>"
+    return page("Router dashboard",nav("/")+content+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
+
+@app.post("/logout")
+async def logout(req:Request):
+    key,row=session(req)
+    fields=await form(req)
+    if not row or not hmac.compare_digest(row[0],fields.get("csrf","")):
+        return PlainTextResponse("Invalid form",403)
+    db.execute("DELETE FROM sessions WHERE id=?",(key,))
+    resp=RedirectResponse("/login",303)
+    resp.delete_cookie(cookie,secure=True,httponly=True,samesite="strict")
+    return resp
+
+from collections import Counter
+from urllib.error import HTTPError, URLError
+import asyncio
+
+def overview_actions():
+    destinations = [
+        ("/review", "Review routes", "Inspect discovered models and account-access evidence."),
+        ("/pricing", "Estimate request cost", "Compare model prices for an input and output token budget."),
+        ("/observability", "Investigate traffic", "Open monitoring for router requests and token usage."),
+    ]
+    links = "".join(f'<a href="{url}"><strong>{title}</strong><span>{detail}</span></a>'
+                    for url, title, detail in destinations)
+    return '<h2>Operator tools</h2><div class="actions">' + links + '</div>'
+
+def nav(current=None):
+    def link(url, label):
+        active = ' aria-current="page"' if url == current else ''
+        return f'<a href="{url}"{active}>{label}</a>'
+
+    return '<nav aria-label="Main">'+''.join(link(url,label) for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/policy','Policy'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
+
+def escape(value):
+    return html.escape(str(value),quote=True)
+
+def table(headers,rows):
+    return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
+
+def inventory(name):
+    return json.loads(Path('/inventory',name+'.json').read_text())[name if name=='clients' else 'models']
+
+def private(req):
+    return session(req)[1]
+
+def signin():
+    return RedirectResponse('/login',303)
+
+endpoints={
+    'groq':'https://api.groq.com/openai/v1/models',
+    'mistral':'https://api.mistral.ai/v1/models',
+    'openai':'https://api.openai.com/v1/models',
+    'deepseek':'https://api.deepseek.com/models',
+    'cerebras':'https://api.cerebras.ai/v1/models',
+}
+
+catalog_cache = {}
+def public_catalog():
+    if catalog_cache.get('until',0)>time.monotonic():
+        return catalog_cache['data']
+    catalog=fetch_catalog()
+    catalog_cache.update(data=catalog,until=time.monotonic()+3600)
+    return catalog
+
+async def catalog_data():
+    try:return await asyncio.to_thread(public_catalog)
+    except (ValueError,OSError):return {}
+
+@app.get('/catalog')
+async def catalog_screen(req:Request,provider:str='mistral'):
+    if not private(req):return signin()
+    entries=(await catalog_data()).get(provider,{}).get('models',{})
+    routes={m.get('model') for m in inventory('registry') if m['provider']==provider}
+    options=''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in inventory('registry')}))
+    form=f'<form><label>Provider <select name=provider>{options}</select></label><button>Show catalog</button></form>'
+    rows=[(k,m.get('name',k),', '.join(m.get('modalities',{}).get('output',[])),m.get('status','—'),'Exact ID configured' if k in routes else 'No exact ID match') for k,m in sorted(entries.items())]
+    status=f'{len(rows)} public catalog entries' if entries else 'Public catalog unavailable for this provider'
+    return page('Provider catalog',nav()+form+f'<p>{status}. Source: models.dev. Account access and aliases require provider verification.</p>'+table(['Model ID','Name','Output','Catalog status','Registry match'],rows))
+
+@app.get('/providers')
+async def providers(req:Request):
+    row=private(req)
+    if not row:return signin()
+    models=inventory('registry')
+    counts=Counter(m['provider'] for m in models)
+    enabled=Counter(m['provider'] for m in models if m.get('enabled',True))
+    catalog=await catalog_data()
+    rows=[(k,len(catalog[k]["models"]) if k in catalog and "models" in catalog[k] else "Unknown",counts[k],enabled[k],', '.join(sorted({str(m.get('lane','')) for m in models if m['provider']==k}))) for k in sorted(counts)]
+    options=''.join(f'<option>{k}</option>' for k in sorted(endpoints))
+    probe=f"""<h2>Check a provider connection</h2><form method=post action="/providers/probe">
+    <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
+    <label>Provider API key<input required type=password name=key autocomplete=off></label>
+    <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
+    return page('Providers',nav('/providers')+'<p><a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args):
+        return None
+
+@app.post('/providers/probe')
+async def probe(req:Request):
+    row=private(req)
+    if not row:return signin()
+    f=await form(req)
+    if not hmac.compare_digest(row[0],f.get('csrf','')):return PlainTextResponse('Invalid form',403)
+    provider=f.get('provider','')
+    key=f.get('key','').strip()
+    if provider not in endpoints or not key or not key.isascii() or not key.isprintable():
+        return page('Provider check',nav()+'<p>Select a supported provider and enter a valid key.</p>',400)
+    def discover():
+        request=urllib.request.Request(endpoints[provider],headers={'Authorization':'Bearer '+key,'Accept':'application/json','User-Agent':'SovereignRouter-Console/1.0'})
+        with urllib.request.build_opener(NoRedirect).open(request,timeout=12) as resp:
+            payload=resp.read(2000001)
+        if len(payload)>2000000:raise ValueError()
+        return sorted({m['id'] for m in json.loads(payload)['data'] if isinstance(m,dict) and isinstance(m.get('id'),str)})
+    try:
+        ids=await asyncio.to_thread(discover)
+        configured={m.get('model') for m in inventory('registry') if m['provider']==provider}
+        content=f'<p>{len(ids)} models returned. Registry unchanged.</p>'+table(['Model','Registry'],[(i,'Configured' if i in configured else 'Discovered') for i in ids])
+    except HTTPError as e:
+        content='<p>'+({401:'Provider rejected the key.',403:'Provider denied access.',429:'Provider rate or quota limit reached.'}.get(e.code,f'Provider returned HTTP {e.code}.'))+'</p>'
+    except (ValueError,KeyError,TypeError,OSError):
+        content='<p>Connection failed or the provider returned an unexpected model list.</p>'
+    return page('Provider check',nav()+content)
+
+@app.get('/models')
+async def models(req:Request,q:str='',provider:str=''):
+    if not private(req):return signin()
+    entries=inventory('registry')
+    options='<option value="">All providers</option>'+''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in entries}))
+    controls=f'<form><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
+    rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
+    return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
+
+@app.get('/clients')
+async def clients_screen(req:Request):
+    if not private(req):return signin()
+    rows=[(c['id'],', '.join(c.get('lanes',[])),c.get('daily_target_usd','—'),'Yes' if c.get('premium_allowed') else 'No',', '.join(c.get('sensitive_cleared_providers',[])) or 'None') for c in inventory('clients')]
+    return page('Clients',nav('/clients')+'<p><a href=/policy>Manage cost warnings and routing rules</a></p>'+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
+
+@app.get('/observability')
+async def observability(req:Request):
+    if not private(req):return signin()
+    return page('Observability',nav('/observability')+'<p><a href="https://grafana.launchcollective.org/">Open Grafana dashboards</a></p>')
+
+def merge_aliases(models):
+    """One row per model: ids that name each other as aliases are the same model."""
+    groups=[]
+    for m in models:
+        names={m['id'],*m.get('aliases',[])}
+        joined=[g for g in groups if g['names']&names]
+        merged={'names':names,'members':[m]}
+        for g in joined:
+            merged['names']|=g['names']
+            merged['members']+=g['members']
+            groups.remove(g)
+        groups.append(merged)
+    return groups
+
+def review_candidates(provider,models,cards):
+    found=[]
+    for group in merge_aliases(models):
+        if any(m['configured'] for m in group['members']):continue
+        ids=sorted((m['id'] for m in group['members']),key=lambda i:(i.endswith('latest'),len(i),i))
+        card=next((cards[n] for n in ids+sorted(group['names']) if n in cards),{})
+        first=group['members'][0]
+        cost=card.get('cost',{})
+        found.append({'id':ids[0],'also':sorted(group['names']-{ids[0]}),
+            'kind':model_kind(ids[0],next((m['capabilities'] for m in group['members'] if m.get('capabilities')),{}),card),
+            'input':cost.get('input'),'output':cost.get('output'),
+            'context':card.get('limit',{}).get('context'),'evidence':first['evidence']})
+    # Priced before unpriced, then cheapest first.
+    found.sort(key=lambda c:(c['input'] is None or c['output'] is None,(c['input'] or 0)+(c['output'] or 0),c['id']))
+    return found
+
+@app.get('/review')
+async def review_screen(req:Request,provider:str='mistral',kind:str='chat'):
+    if not private(req):return signin()
+    try:report=json.loads(Path('/discovery/review.json').read_text())
+    except (ValueError,OSError):return page('Route review',nav('/review')+'<p>Discovery results are pending.</p>')
+    providers=report['providers']
+    data=next((x for x in providers if x['provider']==provider),None)
+    options=''.join(f'<option {"selected" if x["provider"]==provider else ""}>{escape(x["provider"])}</option>' for x in providers)
+    kinds=''.join(f'<option {"selected" if k==kind else ""}>{k}</option>' for k in (*KINDS,'all'))
+    form=f'<form><label>Provider <select name=provider>{options}</select></label><label>Type <select name=kind>{kinds}</select></label><button>Show candidates</button></form>'
+    if data is None:return page('Route review',nav('/review')+form,404)
+    cards=(await catalog_data()).get(CATALOG_NAMES.get(provider,provider),{}).get('models',{})
+    candidates=review_candidates(provider,data['models'],cards)
+    shown=[c for c in candidates if kind in ('all',c['kind'])]
+    counts=Counter(c['kind'] for c in candidates)
+    totals=', '.join(f'{counts[k]} {k}' for k in KINDS if counts[k]) or 'none'
+    dash=lambda value:'—' if value is None else value
+    rows=[(c['id'],', '.join(c['also']) or '—',c['kind'],dash(c['input']),dash(c['output']),dash(c['context']),c['evidence']) for c in shown]
+    checked=time.strftime('%Y-%m-%d %H:%M',time.localtime(report['checked'])) if report.get('checked') else 'unknown'
+    content=f"<p>{escape(data['status'])}, checked {checked}. Models this provider offers that the router does not use yet. Nothing here is switched on or has been tested.</p><p>Not yet configured: {totals}. Showing {len(rows)}.</p>"
+    note='<p><small>Prices and context come from the public models.dev catalog and are blank when it has no matching entry. Type is a best guess.</small></p>'
+    return page('Route review',nav('/review')+form+content+table(['Model ID','Other names','Type','Input $/1M','Output $/1M','Context','Evidence'],rows)+note)
+
+# ---------------------------------------------------------------- settings
+KEY_SOCKET=os.environ.get('KEY_SOCKET','/run/keywriter/keys.sock')
+
+def keywriter(message):
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(20)
+            client.connect(KEY_SOCKET)
+            client.sendall(json.dumps(message).encode()+b'\n')
+            with client.makefile('rb') as reply:
+                return json.loads(reply.readline(100_000))
+    except (OSError,ValueError):
+        return {'ok':False,'error':'writer_unavailable'}
+
+def confirm_password(password):
+    """True, False, or None when too many wrong attempts."""
+    now=int(time.time())
+    db.execute("DELETE FROM confirm_failures WHERE at<?",(now-300,))
+    if db.execute("SELECT count(*) FROM confirm_failures").fetchone()[0]>=5:
+        return None
+    salt,expected=db.execute("SELECT salt,digest FROM account").fetchone()
+    if hmac.compare_digest(digest(password,salt),expected):
+        return True
+    db.execute("INSERT INTO confirm_failures VALUES(?)",(now,))
+    return False
+
+async def signed_form(req):
+    """(session id, csrf, fields) for a valid signed-in POST, else a response."""
+    key,row=session(req)
+    if not row:
+        return signin()
+    fields=await form(req)
+    if not hmac.compare_digest(row[0].encode(),fields.get('csrf','').encode()):
+        return PlainTextResponse('Invalid form',403)
+    return key,row[0],fields
+
+def password_problem(result,back):
+    if result:
+        return None
+    text='Too many wrong passwords. Try again in five minutes.' if result is None else 'That console password is not right. Nothing changed.'
+    return page('Not saved',nav()+f'<p>{text}</p><p><a href="{back}">Back</a></p>',429 if result is None else 401)
+
+def hidden(csrf):
+    return f'<input type=hidden name=csrf value="{csrf}">'
+
+ADMIN_FIELD='<input type=password name=admin_key autocomplete=new-password>'
+PASSWORD_FIELD='<label>Your console password<input type=password name=password autocomplete=current-password required></label>'
+
+PROBLEMS={
+    'invalid_key':'That does not look like an API key (8 or more characters, no spaces).',
+    'unknown_provider':'Unknown provider.',
+    'nothing_to_undo':'There is no earlier key for that provider.',
+    'writer_unavailable':'The key service is not running.',
+    'storage_error':'The key file could not be written.',
+    'invalid_admin_key':'That does not look like the router admin key.',
+    'admin_key_rejected':'The router rejected that admin key.',
+    'router_unreachable':'The router could not be reached.',
+    'router_error':'The router returned an error while reloading.',
+}
+
+def problem(result):
+    return PROBLEMS.get(result.get('error'),'The request failed.')
+
+async def apply_now(admin_key):
+    result=await asyncio.to_thread(keywriter,{'op':'reload','admin_key':admin_key})
+    if result.get('ok'):
+        return 'The router reloaded and is using the saved keys.'
+    return problem(result)+' The saved key takes effect at the next router reload or restart.'
+
+@app.get('/settings')
+async def settings_screen(req:Request):
+    if not private(req):return signin()
+    return page('Settings',nav('/settings')+'<h2><a href=/settings/keys>API keys</a></h2><p>Add or replace the keys for inference providers.</p><h2><a href=/settings/password>Console password</a></h2><p>Change the password for this console.</p>')
+
+@app.get('/settings/keys')
+async def keys_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    csrf=row[0]
+    result=await asyncio.to_thread(keywriter,{'op':'list'})
+    if not result.get('ok'):
+        return page('API keys',nav()+f'<p>{problem(result)}</p>',503)
+    try:routes=Counter(m['provider'] for m in inventory('registry') if m.get('enabled',True))
+    except (OSError,ValueError,KeyError):routes={}
+    rows=[]
+    for k in result['keys']:
+        state='Unreadable' if k.get('unreadable') else 'Saved' if k['saved'] else 'No key'
+        changed=time.strftime('%Y-%m-%d %H:%M',time.localtime(k['modified'])) if k.get('modified') else '—'
+        rows.append((k['provider'],state,k.get('length','—'),k.get('fingerprint','—'),changed,routes.get(k['provider'],0)))
+    options=''.join(f'<option>{escape(k["provider"])}</option>' for k in result['keys'])
+    save=f"""<h2>Add or replace a key</h2><form method=post action=/settings/keys/save>{hidden(csrf)}
+    <label>Provider <select name=provider required><option value="">Choose a provider</option>{options}</select></label>
+    <label>API key<input type=password name=key autocomplete=new-password required></label>
+    <label>Router admin key (optional, applies the change right away){ADMIN_FIELD}</label>
+    {PASSWORD_FIELD}<button>Save key</button></form>"""
+    undoable=''.join(f'<option>{escape(k["provider"])}</option>' for k in result['keys'] if k['can_undo'])
+    undo=f"""<h2>Put back the previous key</h2><form method=post action=/settings/keys/undo>{hidden(csrf)}
+    <label>Provider <select name=provider>{undoable}</select></label>{PASSWORD_FIELD}<button>Restore previous key</button></form>""" if undoable else ''
+    apply=f"""<h2>Apply saved keys</h2><form method=post action=/settings/keys/reload>{hidden(csrf)}
+    <label>Router admin key<input type=password name=admin_key autocomplete=new-password required></label><button>Reload router</button></form>
+    <p>Reload also re-reads the model registry and client list.</p>"""
+    note='<p>Saved keys are never shown. The fingerprint changes when the key changes. <a href=/providers>Test a key</a> before saving it.</p>'
+    return page('API keys',nav()+note+table(['Provider','Key','Length','Fingerprint','Last changed','Enabled routes'],rows)+save+undo+apply)
+
+async def change_key(req,operation):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    fields=signed[2]
+    failed=password_problem(confirm_password(fields.get('password','')),'/settings/keys')
+    if failed:return failed
+    provider=fields.get('provider','')
+    message={'op':operation,'provider':provider}
+    if operation=='save':message['key']=fields.get('key','').strip()
+    result=await asyncio.to_thread(keywriter,message)
+    back='<p><a href=/settings/keys>Back to API keys</a></p>'
+    if not result.get('ok'):
+        return page('Not saved',nav()+f'<p>{problem(result)}</p>'+back,400)
+    if result.get('unchanged'):
+        text=f'{escape(provider)} already has that key. Nothing changed.'
+    else:
+        verb='Saved the new key for' if operation=='save' else 'Restored the previous key for'
+        text=f'{verb} {escape(provider)} (fingerprint {escape(result["key"].get("fingerprint","—"))}).'
+    admin=fields.get('admin_key','').strip()
+    applied=await apply_now(admin) if admin else 'It takes effect at the next router reload or restart.'
+    return page('API keys',nav()+f'<p>{text}</p><p>{applied}</p>'+back)
+
+@app.post('/settings/keys/save')
+async def save_key(req:Request):
+    return await change_key(req,'save')
+
+@app.post('/settings/keys/undo')
+async def undo_key(req:Request):
+    return await change_key(req,'undo')
+
+@app.post('/settings/keys/reload')
+async def reload_keys(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    text=await apply_now(signed[2].get('admin_key','').strip())
+    return page('API keys',nav()+f'<p>{text}</p><p><a href=/settings/keys>Back to API keys</a></p>')
+
+@app.get('/settings/password')
+async def password_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    return page('Console password',nav()+f"""<form method=post action=/settings/password>{hidden(row[0])}
+    <label>Current password<input type=password name=password autocomplete=current-password required></label>
+    <label>New password (12 characters or more)<input type=password name=new autocomplete=new-password minlength=12 required></label>
+    <label>New password again<input type=password name=again autocomplete=new-password minlength=12 required></label>
+    <button>Change password</button></form>""")
+
+@app.post('/settings/password')
+async def change_password(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    session_id,_,fields=signed
+    failed=password_problem(confirm_password(fields.get('password','')),'/settings/password')
+    if failed:return failed
+    new=fields.get('new','')
+    if len(new)<12 or new!=fields.get('again',''):
+        return page('Not changed',nav()+'<p>The new password must be 12 characters or more and typed the same twice.</p><p><a href=/settings/password>Back</a></p>',400)
+    salt=os.urandom(16)
+    db.execute("UPDATE account SET salt=?,digest=? WHERE id=1",(salt,digest(new,salt)))
+    db.execute("DELETE FROM sessions WHERE id<>?",(session_id,))
+    (data/'initial-password').unlink(missing_ok=True)
+    return page('Console password',nav()+'<p>Password changed. Other sessions were signed out.</p>')
+
+# ---------------------------------------------------------------- pricing
+CATEGORIES=('code','reasoning','chat','infra','long-context','tooling')
+
+def request_cost(m,input_tokens,output_tokens,cached_tokens):
+    """Same arithmetic as ModelEntry.estimate_cost in src/registry.py."""
+    cached=min(cached_tokens,input_tokens)
+    cached_rate=m.get('cached_input_usd_per_million')
+    if cached_rate is None:cached_rate=m['input_usd_per_million']
+    return ((input_tokens-cached)*m['input_usd_per_million']+cached*cached_rate+output_tokens*m['output_usd_per_million'])/1_000_000
+
+def money(value):
+    if value==0:return '$0'
+    if value>=1:return f'${value:,.2f}'
+    return f'${value:.4f}' if value>=0.01 else f'${value:.6f}'
+
+@app.get('/pricing')
+async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int=4000,output_tokens:int=1000,cached_tokens:int=0,requests:int=1000):
+    if not private(req):return signin()
+    if category not in CATEGORIES:category='code'
+    minimum=min(max(minimum,1),5)
+    input_tokens,output_tokens,cached_tokens=(min(max(v,0),10_000_000) for v in (input_tokens,output_tokens,cached_tokens))
+    requests=min(max(requests,1),100_000_000)
+    today=time.strftime('%Y-%m-%d')
+    found=[]
+    for m in inventory('registry'):
+        score=m.get('quality',{}).get(category)
+        until=m.get('verified_until')
+        if not m.get('enabled',True) or (until and until<today) or score is None or score<minimum:continue
+        if m.get('context_tokens',0)<input_tokens+output_tokens:continue
+        if m.get('input_usd_per_million') is None or m.get('output_usd_per_million') is None:continue
+        found.append((request_cost(m,input_tokens,output_tokens,cached_tokens),-score,m['id'],m))
+    found.sort(key=lambda row:row[:3])
+    rows=[(name,m.get('lane',''),-score,money(cost),money(cost*requests),m.get('price_confidence','—'),m.get('price_verified_at','—'),m.get('verified_until','—')) for cost,score,name,m in found]
+    options=''.join(f'<option {"selected" if c==category else ""}>{c}</option>' for c in CATEGORIES)
+    inputs=''.join(f'<label>{label}<input type=number min={low} name={name} value={value}></label>' for label,name,value,low in [('Minimum score (1 to 5)','minimum',minimum,1),('Input tokens per request','input_tokens',input_tokens,0),('Output tokens per request','output_tokens',output_tokens,0),('Cached input tokens per request','cached_tokens',cached_tokens,0),('Number of requests','requests',requests,1)])
+    if found:
+        free=next((r for r in found if r[0]==0),None)
+        paid=next((r for r in found if r[0]>0),None)
+        picks=[]
+        if free:picks.append(f'Best free: <strong>{escape(free[2])}</strong> (score {-free[1]})')
+        if paid:picks.append(f'Cheapest paid: <strong>{escape(paid[2])}</strong>, {money(paid[0]*requests)} for {requests:,} requests (score {-paid[1]})')
+        summary=''.join(f'<p>{line}</p>' for line in picks)
+    else:
+        summary='<p>No enabled route meets those settings.</p>'
+    caveat='<p><small>Token prices only, from the registry. Free routes also have provider rate limits. Only tooling and long-context scores have tests behind them so far.</small></p>'
+    return page('Pricing',nav('/pricing')+f'<form><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows))
+
+# ---------------------------------------------------------------- new models
+# The keeper (keeper.py) does the scanning, testing and registry writes. The
+# console shows what it did and records which paid models were approved.
+KEEPER_DATA=Path(os.environ.get('KEEPER_DATA','/keeper'))
+APPROVALS=Path(os.environ.get('KEEPER_APPROVALS','/requests/approvals.json'))
+QUEUE_PAGE=25
+
+def keeper_file(path,default):
+    try:return json.loads(Path(path).read_text())
+    except (OSError,ValueError):return default
+
+def run_summary(title,report):
+    if not report:return f'<h2>{title}</h2><p>No run yet.</p>'
+    when=time.strftime('%Y-%m-%d %H:%M',time.localtime(report['started']))
+    state='finished' if report.get('finished') else 'still running'
+    outcomes=(('added','Switched on'),('renewed','Re-tested, renewed'),('not_renewed','Re-test inconclusive'),
+              ('rejected','Failed the tests'),('inconclusive','Too few answers'),('unreachable','Did not answer'),
+              ('deferred','Waiting'),('errors','Error'))
+    rows=[(r['id'],label,r.get('tooling','—'),r.get('chat','—'),r.get('code','—'),r.get('reasoning','—'),
+           r.get('why') or r.get('unreachable') or r.get('error') or '')
+          for name,label in outcomes for r in report.get(name,[])]
+    counts=', '.join(f'{len(report.get(name,[]))} {label.lower()}' for name,label in outcomes if report.get(name)) or 'nothing to do yet'
+    return (f'<h2>{title}</h2><p>Started {when}, {state}: {escape(counts)}. Paid test spend about ${report.get("spent",0):.2f}.</p>'
+            +(table(['Model','Result','Tools','Chat','Code','Reasoning','Note'],rows) if rows else ''))
+
+@app.get('/approvals')
+async def approvals_screen(req:Request,q:str=''):
+    row=private(req)
+    if not row:return signin()
+    queue=keeper_file(KEEPER_DATA/'queue.json',[])
+    asked={a['key'] for a in keeper_file(APPROVALS,[])}
+    shown=[c for c in queue if q.casefold() in c['key'].casefold() and c['key'] not in asked]
+    boxes=''.join(f'<tr><td><input type=checkbox name=m{i} value="{escape(c["key"])}" aria-label="Approve {escape(c["model"])}"></td>'
+        f'<td>{escape(c["provider"])}</td><td>{escape(c["model"])}</td><td>{money(c["input"])}</td><td>{money(c["output"])}</td>'
+        f'<td>{escape(c.get("context") or "—")}</td><td>{money(c["test_usd"])}</td></tr>' for i,c in enumerate(shown[:QUEUE_PAGE]))
+    search=f'<form><label>Search paid models<input name=q value="{escape(q)}"></label><button>Search</button></form>'
+    if boxes:
+        choose=(f'<form method=post action=/approvals>{hidden(row[0])}<div class=scroll><table><thead><tr><th>Approve</th><th>Provider</th><th>Model</th>'
+            f'<th>Input $/1M</th><th>Output $/1M</th><th>Context</th><th>Test cost, about</th></tr></thead><tbody>{boxes}</tbody></table></div>'
+            f'{PASSWORD_FIELD}<button>Test and add the ticked models</button></form>')
+    else:
+        choose='<p>No paid models are waiting.</p>'
+    intro=('<p>Free models are tested and switched on automatically, for public requests only. Paid models wait here. '
+           'An approved model is tested (that costs money) and switched on if it passes. It serves ordinary requests, '
+           'but not sensitive ones.</p>')
+    paid=(f'<h2>Paid models</h2><p>{len(shown)} waiting, cheapest first, showing {min(len(shown),QUEUE_PAGE)}. '
+          f'{len(asked)} approved so far.</p>')
+    return page('New models',nav('/approvals')+intro+run_summary('Last daily run',keeper_file(KEEPER_DATA/'last-run.json',None))
+        +run_summary('Last approved batch',keeper_file(KEEPER_DATA/'last-approved.json',None))+paid+search+choose)
+
+@app.post('/approvals')
+async def approve_models(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    fields=signed[2]
+    failed=password_problem(confirm_password(fields.get('password','')),'/approvals')
+    if failed:return failed
+    known={c['key'] for c in keeper_file(KEEPER_DATA/'queue.json',[])}
+    chosen=[v for k,v in fields.items() if k.startswith('m') and v in known][:QUEUE_PAGE]
+    back='<p><a href=/approvals>Back to new models</a></p>'
+    if not chosen:return page('Nothing approved',nav()+'<p>Tick at least one model.</p>'+back,400)
+    now=int(time.time())
+    kept=[a for a in keeper_file(APPROVALS,[]) if a['key'] not in chosen]
+    temporary=APPROVALS.with_suffix('.tmp')
+    temporary.write_text(json.dumps(kept+[{'key':k,'at':now} for k in chosen]))
+    temporary.chmod(0o644)  # the keeper runs as another user and only reads
+    os.replace(temporary,APPROVALS)
+    return page('Approved',nav()+f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'+back)
+
+# The policy volume contains owner policy only. Client credentials stay in inventory.
+import operator_policy
+from decimal import Decimal, InvalidOperation
+
+
+def policy_options(values):
+    return ''.join(f'<option>{escape(value)}</option>' for value in values)
+
+
+@app.get('/policy')
+def policy_screen(req: Request):
+    row = private(req)
+    if not row:
+        return signin()
+    version, active = operator_policy.current()
+    clients = policy_options(c['id'] for c in inventory('clients'))
+    models = policy_options(sorted(m['id'] for m in inventory('registry') if m.get('enabled', True)))
+    token = hidden(row[0]) + f'<input type=hidden name=base value="{version}">'
+    client_field = f'<label>Client<select name=client>{clients}</select></label>'
+    common = f'<form method=post action=/policy/preview>{token}'
+    rules = table(['Priority', 'Client', 'Task', 'Preferred eligible model'],
+                  [(i, r['client'], r['task'], r['model']) for i,r in enumerate(active['rules'],1)])
+    warnings = table(['Client', 'Daily warning (USD)'], sorted(active['warnings'].items()))
+    content = f"""<p>Active revision {version}</p><h2>Cost warnings</h2>{warnings}
+{common}<input type=hidden name=action value=warning>{client_field}
+<label>Daily spend warning in USD<input name=amount type=number min=0.01 step=0.01 required></label>
+<button>Preview warning</button></form><h2>Routing rules</h2>{rules}
+<p>New rules take first priority. Preferences apply to eligible models within the selected lane and quality floor. Explicit pins and sticky sessions retain precedence.</p>
+{common}<input type=hidden name=action value=rule>{client_field}
+<label>Task<select name=task>{policy_options(operator_policy.TASKS)}</select></label>
+<label>Preferred model<select name=model>{models}</select></label>
+<button>Preview rule</button></form>"""
+    if version:
+        content += f"""{common}<input type=hidden name=action value=rollback>
+<label>Restore revision<input type=number min=0 max={version-1} name=restore required></label>
+<button>Preview rollback</button></form>"""
+    return page('Policy', nav('/policy') + content)
+
+
+def proposed_policy(fields):
+    base, policy = operator_policy.current()
+    if int(fields['base']) != base:
+        raise ValueError('The active revision changed. Reload Policy.')
+    action = fields['action']
+    if action == 'rollback':
+        revision = int(fields['restore'])
+        if not 0 <= revision < base:
+            raise ValueError('Choose an earlier revision.')
+        return base, policy, revision, f'Restore all warnings and rules from revision {revision}.'
+    client = fields['client']
+    if client not in {c['id'] for c in inventory('clients')}:
+        raise ValueError('Unknown client.')
+    if action == 'warning':
+        amount = Decimal(fields['amount'])
+        if not amount.is_finite() or not Decimal('0.01') <= amount <= Decimal('1000000000') or amount != amount.quantize(Decimal('0.01')):
+            raise ValueError('Enter a positive USD amount with at most two decimal places.')
+        policy['warnings'][client] = float(amount)
+        return base, policy, None, f'Warn when {client} reaches USD {amount:.2f} in a gateway accounting day. Traffic continues.'
+    if action != 'rule':
+        raise ValueError('Unknown change.')
+    task, model = fields['task'], fields['model']
+    if task not in operator_policy.TASKS or model not in {m['id'] for m in inventory('registry') if m.get('enabled', True)}:
+        raise ValueError('Choose an available task and enabled model.')
+    policy['rules'] = [dict(client=client, task=task, model=model)] + [
+        r for r in policy['rules'] if (r['client'], r['task']) != (client, task)]
+    return base, policy, None, f'Prefer {model} for {client} when task matches {task}.'
+
+
+@app.post('/policy/{operation}')
+async def policy_change(req: Request, operation: str):
+    signed = await signed_form(req)
+    if not isinstance(signed, tuple):
+        return signed
+    _, csrf, fields = signed
+    try:
+        base, policy, restore, summary = proposed_policy(fields)
+        if operation == 'apply':
+            problem_page = password_problem(confirm_password(fields.get('password','')), '/policy')
+            if problem_page:
+                return problem_page
+            operator_policy.commit(base, policy, restore)
+            return RedirectResponse('/policy',303)
+        if operation not in ('preview','test'):
+            raise ValueError('Unknown action.')
+        carry = hidden(csrf) + ''.join(
+            f'<input type=hidden name="{k}" value="{escape(fields[k])}">'
+            for k in ('base','action','client','task','model','amount','restore') if k in fields)
+        content = f'<p>{escape(summary)}</p>'
+        if fields['action'] == 'rule':
+            if operation == 'test':
+                payload = dict(model='auto', messages=[dict(role='user', content=fields['sample'])],
+                               operator_rule_preview=dict(model=fields['model'],task=fields['task']))
+                request = urllib.request.Request(os.environ.get('POLICY_SHADOW_URL','http://192.168.0.166:6075/v1/shadow'),
+                    data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+fields['client_key']})
+                with await asyncio.to_thread(urllib.request.urlopen, request, timeout=12) as response:
+                    trace = json.loads(response.read(2_000_000))
+                if trace.get('client') != fields['client'] or trace.get('operator_policy_preview') is not True:
+                    raise ValueError('Check the client key and gateway policy-preview version.')
+                content += '<h2>Shadow decision</h2>'+table(['Task','Chosen model','Data class'],[
+                    (trace['task_class'], (trace.get('would_route_to') or {}).get('model','No eligible route'), trace['data_class'])])
+                content += table(['Skipped model','Reason'],[(x['model'],x['reason']) for x in trace['skipped']])
+            content += f'<form method=post action=/policy/test>{carry}<label>Sample request<input name=sample required></label><label>Client API key<input type=password name=client_key required autocomplete=off></label><button>Test route without inference</button></form>'
+        content += f'<form method=post action=/policy/apply>{carry}{PASSWORD_FIELD}<button>Apply revision</button></form>'
+        return page('Preview policy change', nav('/policy') + content)
+    except (KeyError, ValueError, InvalidOperation, OSError, sqlite3.Error) as exc:
+        detail = str(exc) if type(exc) is ValueError else 'Check the submitted fields, policy volume and gateway availability.'
+        return page('Policy change failed', nav('/policy') + f'<p>{escape(detail)}</p>', 400)

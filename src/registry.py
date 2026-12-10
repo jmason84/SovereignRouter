@@ -120,6 +120,10 @@ class ModelEntry:
     supports_tools: bool = True
     sensitive_cleared: bool = False
     spillway_sensitive_excluded: bool = False
+    # v0.14.0: serves only data_class=public requests, never internal or
+    # sensitive ones, pinned or not. Set on every automatically added free
+    # model (owner go 2026-12-09): nobody has reviewed its data terms.
+    public_data_only: bool = False
     completion_tokens_param: bool = False
     reasoning: bool = False
     enabled: bool = True

@@ -86,6 +86,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -98,6 +99,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from classifier import REQUIRED_QUALITY, Classifier
+import operator_policy
 from clients import ALIASES, ClientPolicy, ClientStore, extract_bearer_key, load_clients
 from governor import EmergencyConfig, Governor
 from pools import (DemotionTracker, classify_failure, classify_hang,
@@ -114,7 +116,8 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.13.0"
+VERSION = "0.15.0"
+log = logging.getLogger("sovereign.gateway")
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
 # a client sends is dropped so provider-specific junk cannot leak across
@@ -780,6 +783,7 @@ class GatewayConfig:
     state_dir: Path = Path(os.environ.get("SOVEREIGN_STATE_DIR", "./state"))
     registry_path: Optional[Path] = None      # default: state/registry.json or bundled
     clients_path: Optional[Path] = None       # default: state/clients.json
+    registry_watch_seconds: float = 15.0
     sidecar_url: Optional[str] = os.environ.get("SOVEREIGN_SIDECAR_URL") or None
     # Sensitivity scan: Phase 0 log-only trial is available via this flag;
     # default False = matches change routing (post-Phase-0 behaviour).
@@ -830,6 +834,10 @@ class GatewayConfig:
     # pick on every route row (``tier_shadow``). Never changes routing.
     # SOVEREIGN_TIER_SHADOW=0 turns the logging off.
     tier_shadow: bool = os.environ.get("SOVEREIGN_TIER_SHADOW", "1") != "0"
+    # v0.15.0 (J-2): entries resting after errors go to the back of the
+    # queue. SOVEREIGN_BREAKER_ENFORCE=0 returns to observe-only.
+    breaker_enforce: bool = field(default_factory=lambda: os.environ.get(
+        "SOVEREIGN_BREAKER_ENFORCE", "1") != "0")
     provider_keys: dict[str, str] = field(default_factory=dict)  # tests/dev injection
 
     def resolved_registry_path(self) -> Path:
@@ -1208,6 +1216,14 @@ def note_stream_abort(app: FastAPI, entry: ModelEntry) -> None:
         pass
 
 
+def _file_stamp(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
 def create_app(config: Optional[GatewayConfig] = None,
                upstream_transport: Optional[httpx.BaseTransport] = None,
                sidecar_transport: Optional[httpx.BaseTransport] = None) -> FastAPI:
@@ -1238,6 +1254,27 @@ def create_app(config: Optional[GatewayConfig] = None,
     app = FastAPI(title="Sovereign Router", version=VERSION)
     app.state.cfg = cfg
     app.state.registry = registry
+    # v0.14.0: the model keeper rewrites the registry file; pick the change
+    # up without a restart. A file that does not load keeps the old one.
+    watched = {"stamp": _file_stamp(cfg.resolved_registry_path()), "next": 0.0}
+
+    def refresh_registry() -> None:
+        now = time.monotonic()
+        if now < watched["next"]:
+            return
+        watched["next"] = now + cfg.registry_watch_seconds
+        path = cfg.resolved_registry_path()
+        stamp = _file_stamp(path)
+        if stamp is None or stamp == watched["stamp"]:
+            return
+        try:
+            app.state.registry = load_registry(path)
+        except Exception as exc:  # half-written or invalid: try again later
+            log.warning("registry change not loaded: %s", type(exc).__name__)
+            return
+        watched["stamp"] = stamp
+        log.info("registry reloaded: %d models", len(app.state.registry.entries))
+
     app.state.clients = clients
     app.state.store = store
     app.state.governor = governor
@@ -1311,6 +1348,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                 # must not relax it. Non-sensitive requests never see
                 # this branch; the entry keeps its cost-order place.
                 skip("sensitive_spillway_excluded"); continue
+            if entry.public_data_only and data_class != "public":
+                skip("public_data_only"); continue
             if premium_only and entry.lane != "premium":
                 # Explicit premium request (alias): only the premium lane
                 # may serve it — falling back to a paid model would
@@ -1500,6 +1539,7 @@ def create_app(config: Optional[GatewayConfig] = None,
                     tail.append(e)
                     skipped.append({"model": e.id, "reason": reason})
             candidates = main + tail
+        candidates = _rest_to_back(app, candidates, skipped)
         return candidates, skipped
 
     def build_spillway_candidates(
@@ -1687,6 +1727,8 @@ def create_app(config: Optional[GatewayConfig] = None,
         Returns the build_candidates-style skip reason, or None."""
         if not entry.enabled:
             return "disabled"
+        if entry.public_data_only and data_class != "public":
+            return "public_data_only"
         if data_class == "sensitive":
             if entry.spillway_sensitive_excluded:
                 return "sensitive_spillway_excluded"
@@ -1840,10 +1882,17 @@ def create_app(config: Optional[GatewayConfig] = None,
                 "tripped": paid_off,
             },
             "sensitivity_log_only": cfg.sensitivity_log_only,
+            "breaker": {
+                "enforced": cfg.breaker_enforce,
+                "resting_entries": sum(
+                    1 for e in app.state.registry.entries
+                    if e.enabled and _resting(app, e)),
+            },
         }
 
     @app.get("/v1/models")
     async def models() -> dict[str, Any]:
+        refresh_registry()
         data = [{"id": alias, "object": "model", "owned_by": "sovereign-router"}
                 for alias in ALIASES]
         data += [{"id": e.id, "object": "model", "owned_by": e.provider}
@@ -1979,6 +2028,7 @@ def create_app(config: Optional[GatewayConfig] = None,
     # ------------------------------------------------------------------
     @app.post("/v1/shadow")
     async def shadow(request: Request) -> Any:
+        refresh_registry()
         client = auth_client(request)
         if client is None:
             return _err(401, "invalid API key", "authentication_error")
@@ -2089,19 +2139,33 @@ def create_app(config: Optional[GatewayConfig] = None,
         if steering.cheapest_quality4_only and len(candidates) > 1:
             exact = [c for c in candidates
                      if _selection_quality(c, task_class, bool(tools)) == 4
-                     and not _held(c)]
+                     and not _held(c) and not _resting(app, c)]
             if not exact:
+                exact = [c for c in candidates
+                         if _selection_quality(c, task_class, bool(tools)) == 4
+                         and not _resting(app, c)]
+            if not exact and all(_resting(app, c) for c in candidates):
                 exact = [c for c in candidates
                          if _selection_quality(c, task_class, bool(tools)) == 4]
             if exact:
                 candidates = exact
+        policy = operator_policy.effective()
+        preferred = operator_policy.preference(policy, client.id, task_class)
+        trial = body.get("operator_rule_preview")
+        if isinstance(trial, dict) and trial.get("task") in ("*", task_class):
+            preferred = trial.get("model")
+        operator_policy.prioritize(candidates, preferred,
+                                   lambda e: _held(e) or bool(_resting(app, e)),
+                                   lambda entry: _selection_quality(entry, task_class, bool(tools)))
         candidates, pin_blocked = apply_pin(
             candidates, explicit_entry, client, data_class, paid_off_reason)
         if pin_blocked:
             skipped.append(pin_blocked)
         if sticky_entry:
             match = next((c for c in candidates if c.id == sticky_entry.model_id), None)
-            if match is not None and not _held(match):
+            if match is not None and not _held(match) \
+                    and not (_resting(app, match)
+                             and not all(_resting(app, c) for c in candidates)):
                 candidates.remove(match)
                 candidates.insert(0, match)
         # Paid spillway (v0.5.5): shadow must predict what the live
@@ -2137,6 +2201,7 @@ def create_app(config: Optional[GatewayConfig] = None,
                 tiered = {"error": "tier_shadow_error"}
         return {
             "shadow": True,
+            "operator_policy_preview": isinstance(trial, dict),
             "tiered_shadow": tiered,
             "client": client.id,
             "requested_model": requested_model,
@@ -2168,6 +2233,7 @@ def create_app(config: Optional[GatewayConfig] = None,
     # ------------------------------------------------------------------
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Any:
+        refresh_registry()
         t_start = time.perf_counter()
         client = auth_client(request)
         if client is None:
@@ -2348,8 +2414,12 @@ def create_app(config: Optional[GatewayConfig] = None,
         if steering.cheapest_quality4_only and len(candidates) > 1:
             exact = [c for c in candidates
                      if _selection_quality(c, task_class, bool(tools)) == 4
-                     and not _held(c)]
+                     and not _held(c) and not _resting(app, c)]
             if not exact:
+                exact = [c for c in candidates
+                         if _selection_quality(c, task_class, bool(tools)) == 4
+                         and not _resting(app, c)]
+            if not exact and all(_resting(app, c) for c in candidates):
                 exact = [c for c in candidates
                          if _selection_quality(c, task_class, bool(tools)) == 4]
             if exact:
@@ -2375,6 +2445,10 @@ def create_app(config: Optional[GatewayConfig] = None,
                         skipped.append({"model": c.id,
                                         "reason": "conversation_tool_errors"})
                 candidates = kept
+        operator_policy.prioritize(
+            candidates, operator_policy.preference(operator_policy.effective(), client.id, task_class),
+            lambda e: _held(e) or bool(_resting(app, e)),
+            lambda entry: _selection_quality(entry, task_class, bool(tools)))
         candidates, pin_blocked = apply_pin(
             candidates, explicit_entry, client, data_class, paid_off_reason)
         if pin_blocked:
@@ -2393,6 +2467,11 @@ def create_app(config: Optional[GatewayConfig] = None,
                 # fresh instead of re-offering it.
                 skipped.append({"model": match.id,
                                 "reason": "sticky_held_out_quality_first"})
+                app.state.sticky.invalidate(conv_key)
+            elif match is not None and _resting(app, match) \
+                    and not all(_resting(app, c) for c in candidates):
+                skipped.append({"model": match.id,
+                                "reason": "sticky_circuit_open"})
                 app.state.sticky.invalidate(conv_key)
             elif match is not None:
                 candidates.remove(match)
@@ -2579,6 +2658,39 @@ def create_app(config: Optional[GatewayConfig] = None,
 # ======================================================================
 # non-streaming execution with failover + validation escalation
 # ======================================================================
+def _resting(app: FastAPI, entry: ModelEntry) -> Optional[str]:
+    """Scope resting this entry after errors, or None (J-2)."""
+    if not app.state.cfg.breaker_enforce:
+        return None
+    return app.state.demotions.resting_scope(entry, time.time())
+
+
+def _rest_to_back(app: FastAPI, candidates: list[ModelEntry],
+                  skipped: list[dict[str, str]]) -> list[ModelEntry]:
+    """J-2: reorder, never remove. Healthy entries keep their order;
+    resting ones go behind them, so the list can never become empty.
+    Resting free/paid entries stay ahead of healthy premium ones:
+    errors alone must not push a turn to premium."""
+    resting = {e.id: s for e in candidates if (s := _resting(app, e))}
+    if not resting:
+        return candidates
+    healthy = [e for e in candidates if e.id not in resting]
+    back = [e for e in candidates
+            if e.id in resting and e.lane != "premium"]
+    back_premium = [e for e in candidates
+                    if e.id in resting and e.lane == "premium"]
+    cut = next((i for i, e in enumerate(healthy) if e.lane == "premium"),
+               len(healthy))
+    for e in candidates:
+        if e.id in resting:
+            skipped.append({"model": e.id,
+                            "reason": f"circuit_open:{resting[e.id]}"})
+    if not healthy:
+        skipped.append({"model": candidates[0].id,
+                        "reason": "circuit_bypassed_only_candidate"})
+    return healthy[:cut] + back + healthy[cut:] + back_premium
+
+
 def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                     entry: ModelEntry, *, outcome: str,
                     status: Optional[int] = None, body_text: str = "",
@@ -2600,7 +2712,7 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
     the turn's route record). The ledger is observability, never on
     the critical path: a ledger failure must not break serving, so
     errors fold into a route-record signal instead of raising.
-    Selection does not read any of this in v0.8.0 (decision J-2).
+    Selection reads the tracker through _resting (v0.15.0, J-2).
     v0.10.11: a 429/503 also starts the short per-model burst cooldown
     (spread.py) - a per-process ordering hint, not a demotion.
     """
@@ -2804,15 +2916,18 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
             stepup_done = True
             rest = [c for c in candidates[pos + 1:]
                     if c.id not in attempted]
-            paid_seg = [c for c in rest if c.lane == "paid"]
-            others = [c for c in rest if c.lane != "paid"]
+            paid_seg = [c for c in rest if c.lane == "paid"
+                        and not _resting(app, c)]
+            others = [c for c in rest if c not in paid_seg]
             if not paid_seg:
                 extra, extra_skipped = stepup_builder(
                     frozenset(attempted))
                 skipped.extend(extra_skipped)
-                paid_seg = list(extra)
+                paid_seg = [c for c in extra
+                            if not _resting(app, c)]
             if paid_seg:
-                candidates[pos + 1:] = paid_seg + others
+                candidates[pos + 1:] = paid_seg + [
+                    c for c in others if c not in paid_seg]
                 stepup_reason = STEPUP_REASON
                 retried_same.clear()
         return _advance(pos)
@@ -2866,11 +2981,15 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                 break
         if spread_ok and idx not in retried_same:
             moved_back = app.state.spreader.promote_uncooled(
-                candidates, idx, _spread_tier_key, attempted)
+                candidates, idx,
+                lambda e: (_spread_tier_key(e), bool(_resting(app, e))),
+                attempted)
             if moved_back:
                 record.signals.append(f"burst_cooldown_reordered:{moved_back}")
         entry = candidates[idx]
         attempted.add(entry.id)
+        if app.state.cfg.breaker_enforce:
+            app.state.demotions.claim_probe(entry, time.time())
         payload = upstream_body(body, entry, est_tokens, stream=False,
                                 max_tokens_override=budget_override)
         budget_override = None
@@ -3181,15 +3300,18 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                 stepup_done = True
                 rest = [c for c in candidates[pos + 1:]
                         if c.id not in attempted]
-                paid_seg = [c for c in rest if c.lane == "paid"]
-                others = [c for c in rest if c.lane != "paid"]
+                paid_seg = [c for c in rest if c.lane == "paid"
+                            and not _resting(app, c)]
+                others = [c for c in rest if c not in paid_seg]
                 if not paid_seg:
                     extra, extra_skipped = stepup_builder(
                         frozenset(attempted))
                     skipped.extend(extra_skipped)
-                    paid_seg = list(extra)
+                    paid_seg = [c for c in extra
+                                if not _resting(app, c)]
                 if paid_seg:
-                    candidates[pos + 1:] = paid_seg + others
+                    candidates[pos + 1:] = paid_seg + [
+                        c for c in others if c not in paid_seg]
                     stepup_reason = STEPUP_REASON
             return _advance(pos)
 
@@ -3253,12 +3375,16 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                     break
             if spread_ok:
                 moved_back = app.state.spreader.promote_uncooled(
-                    candidates, idx, _spread_tier_key, attempted)
+                    candidates, idx,
+                    lambda e: (_spread_tier_key(e), bool(_resting(app, e))),
+                    attempted)
                 if moved_back:
                     record.signals.append(
                         f"burst_cooldown_reordered:{moved_back}")
             entry = candidates[idx]
             attempted.add(entry.id)
+            if app.state.cfg.breaker_enforce:
+                app.state.demotions.claim_probe(entry, time.time())
             payload = upstream_body(body, entry, est_tokens, stream=True)
             budget.calls += 1
             app.state.spreader.acquire(entry.id)

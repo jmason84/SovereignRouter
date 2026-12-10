@@ -25,6 +25,17 @@ Decision J-2 ruled yes by the owner: failure memory now acts.
 
 ## [Unreleased]
 
+### Added — cost-per-success shadow ranking (tool turns; SHADOW ONLY; no VERSION bump)
+
+Phase 0 baseline plan, Job 2 step 1. `tiering.decide` now also logs, inside the existing `tier_shadow` route-row block, a `cps` object: what a *cost per success* policy would pick from the same live, walled candidate list. It never reorders, removes or serves anything, shares `SOVEREIGN_TIER_SHADOW` as its off switch, and reads only the existing `tool_outcomes` ledger (no schema change).
+
+- Success rate is the Wilson lower bound (z = 1.96) of judged tool turns in the 72 h window, so a thin sample cannot look better than a thick one. Expected cost per success = estimated turn cost / lower bound.
+- Group 0: at least 30 judged turns and lower bound >= 0.85, ordered by cost per success, then lower bound, then p50 latency. Group 1: unproven (< 30 judged turns), kept in live order. Group 2: proven but below the floor, ordered by lower bound.
+- Non-tool turns record `{"reason": "no_outcome_data_non_tool_turn"}`; there is no per-entry success signal for them yet.
+- Constants `CPS_MIN_SAMPLES`, `CPS_FLOOR`, `CPS_Z` are code defaults, not env-tunable, so the first measurement window is not confounded.
+- `tests/test_cps_shadow.py`: 10 tests (Wilson values, thin-vs-thick, free-with-poor-record, free-with-good-record, cheaper-per-success, unproven keeps live order, vision filter, non-tool block, live list not reordered, route row carries `cps` with identical routing on/off).
+- Rollback: `SOVEREIGN_TIER_SHADOW=0`, or redeploy the previous image.
+
 ### Added — v0.13.0 upstream slow-response (dribble) cutoff (2026-12-01; gateway VERSION 0.13.0)
 
 Issue #35 follow-up, approved by Jordan 2026-12-01 after the same-day post-v0.12.0 diagnosis: the TTFT cutoff killed silent hangs, but the free bench's dominant stall became the **dribble** — an upstream sends its first token promptly, then generates at a crawl (lines every <60 s, so neither the 40 s TTFT cutoff nor the 60 s inter-chunk stall bound ever fires) and lands as a clean 200 after minutes (ledger 2026-12-01: groq/gpt-oss-120b upstream_ms 305,503; unorouter/gemini-3.5-flash-lite 415,531 ms for 116 output tokens; Hermes p90 upstream latency 303 s across the window; a live `hermes -z` probe timed out at 120 s with no answer). The execution record for the diagnosis is in the router goal's hidden_files (hang-cutoff execution doc, follow-up observation).

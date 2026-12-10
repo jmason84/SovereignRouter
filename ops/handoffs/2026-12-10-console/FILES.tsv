@@ -1,0 +1,227 @@
+sha256	path	suggested_commit_message
+9ee9a9b9b415598b67bf531fae776069561a9cb8476746c18063bfb8fdefaa52	.github/workflows/ci.yml	chore(workflows): preserve automation definition
+02acbac74d4abcfbb3e1ca2fee49dd139fbf785f0d4c8db6bb20c079a44fe86c	.gitignore	docs(router): preserve source and verification evidence
+b15762e53e245695d88cea9ffef600020d20f8d7b283d0114fde87b2bacfb009	CHANGELOG.md	docs(router): preserve source and verification evidence
+2c181fb7ef71cdddd325c85c07e28f82461f0f9bb228cc3dbb438374ec46d522	README.md	docs(router): preserve source and verification evidence
+e1f4b559474f61ee97f2e7ca6a9f9f8f12d3e2ecd368bf11c476fdcacbbd7b54	classifier/Dockerfile	docs(router): preserve source and verification evidence
+e0350a9dfaf67e88fa0ed8831b63bb29d785dae1ff2ccb9b9916b6b765568ea0	classifier/README.md	docs(router): preserve source and verification evidence
+43fe0aa92e211a4cf1bf1fed1333b0268ffe28501988f608372d836fd99a7d3c	classifier/benchmark-results.json	docs(router): preserve source and verification evidence
+69ee20184e2056f0e4f9d68f438cb0ded5ba69c44c25f9c52cf80823bbe7d3aa	classifier/benchmark.py	feat(router): preserve release implementation
+e626d2bc0e3ce384c4a5db3cd1f53dd249e5ed5c15e1a00688ca930ff86d2d53	classifier/examples.jsonl	docs(router): preserve source and verification evidence
+f08103a7fc27756e60329b2c776f607fae93789dd857c888d702cda57bddf4fa	classifier/held_out.jsonl	docs(router): preserve source and verification evidence
+9abb5c90229f9e85a6cd23985f247a4d50b7adec171b247619e808af01f71edc	classifier/requirements.txt	docs(router): preserve source and verification evidence
+3b830b774569e0c0b48910015f1d4687425cd8fb8ceca7ff685f2a6db2ea8bfc	classifier/route_descriptions.json	docs(router): preserve source and verification evidence
+54c2333f0cbfe44b4ecad8e3ebab4091cef51d5b1dec265ad769454780f508dc	classifier/sidecar.py	feat(router): preserve release implementation
+a01388e2bf2f255e574e19b14a57250f9fae07316cf1f592143700b4e67aff12	console/Dockerfile	docs(router): preserve source and verification evidence
+9abfa59ddef97078371c43cae4830715ae119dd0bedfffbcc690a9689a07d415	console/README.md	docs(router): preserve source and verification evidence
+bd4a4844dc5fb4a9838e1c91b9d6f8e2b01ce61156abd7430ebe2dcebd7a4ba3	console/deploy/compose.yaml	chore(ops): capture deployment configuration and commands
+8155dec4accd9589a24b9e6c87a29ecef2c826788f47b7a5c9004ec989ad5722	console/src/discovery.py	feat(router): preserve release implementation
+f15470feea9adfb9bb9db124ae9294f1a7b2c0f98bf9114c15588beb0cc4aba3	console/src/grader.py	feat(router): preserve release implementation
+76d232ad362dfeb1437608c705312a2feb18beb8350fb58c8c5676601bd4ccbf	console/src/keeper.py	feat(router): preserve release implementation
+aa9cb491fc5b47ca8e5c2aa961801938a896096ff521c9df49e65b33e4b4a030	console/src/keywriter.py	feat(router): preserve release implementation
+96964a3d9fda4431eadeb4c9c0f80c44668a15789d4320c92e952ce59bf1bd1e	console/src/kinds.py	feat(router): preserve release implementation
+789f7316cc0930d0a8e2bd88a34f5408f682d681483e3c1fbc3f5f849ae00737	console/src/router_ui.py	feat(router): preserve release implementation
+bb496dd036a2945f6f7250896c4b40a77841afe21aec300059d07b07f3e30c09	deploy/.env.example	chore(ops): capture deployment configuration and commands
+20e6510e97d7a4dbaf3fb8dea2780e6ad830e34c6d369e9ae6f08bce55397bf8	deploy/DECISIONS.md	chore(ops): capture deployment configuration and commands
+ab4e90ed6c26b74708df1041b476d209df46744b0136ba7de4a358a3ce95db09	deploy/acceptance-checklist.md	chore(ops): capture deployment configuration and commands
+0402bd9160e5ca0d942f822d866ea4125f4893947f0ac3241825b232387ddbaf	deploy/clients.example.txt	chore(ops): capture deployment configuration and commands
+a03e04fab83c3e55d65fdcecddc744cd38834ba04ef8ab763da62c1c90bfc490	deploy/cron/scorecard.cron	chore(ops): capture deployment configuration and commands
+fe6d2ed272a7e720740c1a35fcda061d522e9bb74fc7cadf45157b614bade00e	deploy/deploy-runbook.md	chore(ops): capture deployment configuration and commands
+1c0913200cbac0d9afe8469c95ee9e538a340a0639c7a59918cdd964e87ba604	deploy/docker-compose.override.vm103.yml	chore(ops): capture deployment configuration and commands
+8acaffc46358506298ebdcb4cfab0198af91d3274ae8e845105e9e50db6f3ea5	deploy/docker-compose.override.yml	chore(ops): capture deployment configuration and commands
+b94b5d731cf0dde84cb6a1b21566c034e03a0530b71bf515bf81e100021d365c	deploy/docker-compose.v05.yml	chore(ops): capture deployment configuration and commands
+9cad0ca2fd482d720b4a826d2366853a0ccd6265ed46b35df945a11cd8fb5567	deploy/nginx.conf	chore(ops): capture deployment configuration and commands
+94f68a59fa29dc61f9ee1fb7c35151724caf1d0f06bfe3b9c4f482714e897088	docs/BRANCH-ARCHIVE.md	docs(router): preserve source and verification evidence
+86b225bfb9d65f449b1092ae8ad41340452e0ad5b7be7ed9bda03dd8829849d3	docs/BUILD-OUT.md	docs(router): preserve source and verification evidence
+18afc50beb582c23f55e3b0f3221fd96e87d64fe62eddd543ee3c88f8c7b4564	docs/EMBEDDINGS-RERANK-PLAN-2026-11-27.md	docs(router): preserve source and verification evidence
+201f47e4e2eeb4750be5f76fefbd98ce2f2fdcebc595b6479da7ba5d06ddebf3	docs/FAILOVER.md	docs(router): preserve source and verification evidence
+0fe85267d240c2c589e55a71cab874649c4774912f5535469add402171ab1706	docs/GITHUB-REPO-COMPARISON.md	docs(router): preserve source and verification evidence
+58617f8a494b481d86d5917b1f124e183db4e1793e414df9c1035c8d52bdb2d8	docs/IMPROVEMENT-LOOP.md	docs(router): preserve source and verification evidence
+c1ae272134815cdcef55ab600ef7fad3235bb6590ef2d8620c6eba3e01088e28	docs/LICENSE-REVIEW-arch-router.md	docs(router): preserve source and verification evidence
+8cfe72c424abaa6bfbbb3fd0ee6679d4209c75f96559f2b289ae4807f84bd5f8	docs/MODEL-IMPORT-2026-11-27.md	docs(router): preserve source and verification evidence
+6e2e3f7c015ada4eb0612f5c0915d052043f027b8fd52b3908d59dec509d47a3	docs/OPERATIONS-REVIEW-2026-11-11.md	docs(router): preserve source and verification evidence
+1630a483f1ee0498d589d9b04a79d63213215fad2b2504b86ea97e7c26b3028c	docs/ORCA-KILO-KEYS-2026-11-27.md	docs(router): preserve source and verification evidence
+fbf99f4c9b7bc93006797c458395e14d4d45320d6f708e69b403b3075ad40c3f	docs/RESEARCH-INDEX.md	docs(router): preserve source and verification evidence
+48bb3998c38d33c329a5d0aaa7285b67b899c3768529fbf9cd8b350ba7438557	docs/REVIEW.md	docs(router): preserve source and verification evidence
+f16d685fc2e1c2ebd046bb8950689e6708e401d2badd5f1cb67c9028a9f1fae4	docs/ROUTING-PRINCIPLES.md	docs(router): preserve source and verification evidence
+3210dec73341f67af1c22a54fe25323addc7494fce8f04386f354f15889ac421	docs/SMARTER-ROUTING-DISCUSSION-2026-11-08.md	docs(router): preserve source and verification evidence
+5fcb42108b6eb9b120e50c98df29209892f0edf23ce4b6937f22b3affc58737f	docs/SOVEREIGN-ROUTER-NEXT-PLAN.md	docs(router): preserve source and verification evidence
+e717cb295b674152a9c6042d3b6892e953846bca1178317876f95be1f41aed19	docs/STRESS-TEST-2026-11-28.md	docs(router): preserve source and verification evidence
+f72104b7188c824fc2fbc894cc39e396845cd682fa3e58171a8157f0d061b5de	docs/TIERED-ROUTING-2026-11-27.md	docs(router): preserve source and verification evidence
+daa94bb35e87b0617529c81ffdcb6c2da7c13f45d15382aac94ff709289b8a77	docs/VERIFICATION.md	docs(router): preserve source and verification evidence
+13a5eebd0c7c81fdcfc29b1b9598baf07024e475982644115d5eb44251693810	docs/cycles/audit-improvement-plan-2026-11-13.md	docs(router): preserve source and verification evidence
+5bd79d98692d9a6e30490a3488a1b9ce8a189c10743142016f1da48ae5729d4d	docs/cycles/cycle-01-handoff-evaluation.md	docs(router): preserve source and verification evidence
+9c65187610b07842fe3bbc41c31f192e1815d8de56b527dc184843662c52cbab	docs/cycles/cycle-01-handoff-v3-delta-evaluation.md	docs(router): preserve source and verification evidence
+26de4cc25935454a8c2f34a9aabaaec75f8d419bd03bab8aa548918cb0784442	docs/cycles/cycle-01-plan.md	docs(router): preserve source and verification evidence
+84f75615156d90c2754b94698a3a44ffef61962225b2f01251ae0f75eeaa1a69	docs/cycles/fix-package-v0.6.1-decision.md	docs(router): preserve source and verification evidence
+a3388d24e061eee392f0bd82b18dd2bf7f7b382f201c086fc09df890340689f6	docs/cycles/fix-package-v0.8.1-decision.md	docs(router): preserve source and verification evidence
+054da0eb09fbcbd099df1ecfaf29b16612290e2701138fbabad569fe4a839709	docs/cycles/golden-crosscheck-2026-11-14.md	docs(router): preserve source and verification evidence
+31d580d3f77a6ab04451d9e791a3cc5d090f08c56486f04ce8907c016c3f37b4	docs/cycles/golden-full-run-2026-11-15.md	docs(router): preserve source and verification evidence
+182d808fa24ac379f136d2e77cf37c9c3b5b09ff21ca608678959f46ce860ead	docs/cycles/j2-review-packet.md	docs(router): preserve source and verification evidence
+c0d89f8a3b526b0fbb88f4c3788b4080f8a8ce2d39a4758e7c7209660caedc88	docs/cycles/release-v0.7.0-decision.md	docs(router): preserve source and verification evidence
+9e1dfba1c4bcadeb975573028ec4f9f389dff1cde5dcffd95687f4ec29938507	docs/cycles/release-v0.8.0-decision.md	docs(router): preserve source and verification evidence
+80eaa3800cb23ae92962abc18361e9b388a5c0ca5ec23aea20465f80c6b5f9f9	docs/cycles/release-v0.8.2-decision.md	docs(router): preserve source and verification evidence
+462de7c3248ae877c70b46bdeb1dba86eecd53c0405074427e00bd6523fc1c6e	docs/cycles/release-v0.8.3-true-cost-ledger.md	docs(router): preserve source and verification evidence
+22bd30168ac24be65ee92fef78fc4008773c265f1309bbbae99c412953598c04	docs/cycles/release-v0.9.0-decision.md	docs(router): preserve source and verification evidence
+c4eb28f4f280da03faebff2d902c5d252f2f66da0e0c633cea9404108218dd68	docs/cycles/route-health-investigation-protocol.md	docs(router): preserve source and verification evidence
+46d77557e0dc5156d5eeb55eed923b0d30ae2c7591a6d7fca68a23865627f357	docs/cycles/tooling-battery-2026-11-13.md	docs(router): preserve source and verification evidence
+96d138845f1c2068523016d552083e2e7ab6557f9c5bbce0198eddf6210df435	docs/cycles/tooling-battery-2026-11-15.md	docs(router): preserve source and verification evidence
+6debf593984c7fc6f862d80de0b44f57adef3203143955ac379acb85823d4ee8	docs/cycles/weekly-reprobe.md	docs(router): preserve source and verification evidence
+56d49edd8a866690faaada611ade09a8f50fd153577712ab631685606ca185ff	docs/deploy-checklist.md	chore(ops): capture deployment configuration and commands
+36a5fb4d19f49370e219607d51a74cadefde0092db01ed5844ca6444483a2870	docs/incidents/2026-11-09-huggingface-integration.md	docs(router): preserve source and verification evidence
+0cf136e9c0af84724e0a8eccac9b4dc6d0e10648f97a2d5e25a3925cac764ac3	docs/incidents/2026-11-09-rate-limit-cascade.md	docs(router): preserve source and verification evidence
+65f853e6b504099809ecf87fe521b9c772a45e2d97f107d343ef35b5701e9aed	docs/incidents/2026-11-09-twenty-crm-client-key-outage.md	docs(router): preserve source and verification evidence
+89a9cd7d7f177555d348544681be478444fb2639daff4c3921fa674f61bce935	docs/incidents/2026-11-11-dots-3-reasoning-empty-responses.md	docs(router): preserve source and verification evidence
+92c98ab08d53cae294aeffe6e864ea7fe644acf1630379aa3cc24acf67885f67	docs/incidents/2026-11-27-openclaw-session-key-false-positive.md	docs(router): preserve source and verification evidence
+51b3d9c01ff4954eb31f831ab67193ca8b1763c7383939afa5bd89912fe007bc	docs/litellm-secondary-borrows-design-notes.md	docs(router): preserve source and verification evidence
+585b3a53e153edbbb908d189f58c5f2c373a505871be59e5fe4889cefc5a7dcb	docs/operations/SOAK-WEEK1-LOG.md	docs(router): preserve source and verification evidence
+4a5c9255825d0f9d750052e54a418d848b128f0e320f43bd98e1e264ee082356	docs/productization/GUI-SPEC.md	docs(router): preserve source and verification evidence
+e386bd0fdd1156ca1aaf3054bd060257b4ce33ce2a36f56ac0aed1a6e45551b2	docs/productization/OPEN-QUESTIONS.md	docs(router): preserve source and verification evidence
+4a05762ab5fffc641bd971a97c750375d47ff8cc8e09c4cca787bb24e7fb8c68	docs/productization/PLAN.md	docs(router): preserve source and verification evidence
+1e08c7e58373917acdbe10450c16d4c7d19e7bfcffd524ce01971d18a8d6b598	docs/productization/SECURITY.md	docs(router): preserve source and verification evidence
+5f2ced4036c4b2c1a890e4a96837ad3fd59affbf1f3c8e111d4b2fc5cb26eda6	docs/risks.md	docs(router): preserve source and verification evidence
+c405452b527d50c415cb68e4158072867c4b39f95c0c01b5312c9bc254bc3353	docs/spec-v0.5.3-extracted.txt	docs(router): preserve source and verification evidence
+a4b4f99f764cb78ca1919811f18b984d42367f977ec0338132f55ee749d213f6	ops/handoffs/2026-12-08/README.md	docs(router): preserve source and verification evidence
+1d339322981bfb908faf59ab2e752c363365eaad6e720e9695a34b3a53bc9dc7	ops/handoffs/2026-12-08/SHA256SUMS	docs(router): preserve source and verification evidence
+76577e9ab9ba57e7357146b17fdd68da62fa978aff2a031c8fb22740fca50962	ops/handoffs/2026-12-08/deploy/compose.yaml	chore(ops): capture deployment configuration and commands
+ae2e06888c1e4e637da573fc7827c1d3c9e5773248da8c6dd30591abe7a6fd54	ops/handoffs/2026-12-08/evidence/discovery-counts.json	docs(router): preserve source and verification evidence
+bcd6f9d119ebe23588065227b19770d8cdb9c3b4d7525cedf62b33304a6a5412	ops/handoffs/2026-12-08/evidence/nginx.running.conf	chore(ops): capture deployment configuration and commands
+90545d2f556ad37f03192ad3adb30896a241030ac186f3cc4c7cdc16e50cedf9	ops/handoffs/2026-12-08/evidence/review.json	docs(router): preserve source and verification evidence
+945586c4ecf172fd840c37bad0931fe9963061d33b662c42d54f3a27976e8b27	ops/handoffs/2026-12-08/evidence/runtime.txt	docs(router): preserve source and verification evidence
+f51f81422c666dca2d21ac5d9c7bdf2258a5b51e66751c21ae912f9475b55a2c	ops/handoffs/2026-12-08/src/discovery.py	feat(router): preserve release implementation
+2313009ff5fed8caa30aa03e4da32d6c30156a4c46fa34a6472bed5f1feab6ad	ops/handoffs/2026-12-08/src/router_ui.py	feat(router): preserve release implementation
+a0f31823eee82e517691cef7d86811e6d7903f72e923a04386f28626f2aae95c	ops/handoffs/2026-12-08/tests/public_smoke.py	feat(router): preserve release implementation
+720529d81ab02cf3788cefc331f4281ce65a4d66c1afcf2e5f3726e6ce757f81	ops/handoffs/2026-12-08/tests/verify_bundle.py	feat(router): preserve release implementation
+0c73c343c98258d045d8dcf9714c1da0d193f9d35f8012350cfe07db220b7656	ops/handoffs/2026-12-09/breaker-v0.15.0-deployment.md	chore(ops): capture deployment configuration and commands
+45bf6e9d353933389c124b5ea76030fdd7c1105d87f9987b10d312914bc22356	ops/handoffs/2026-12-09/operator-policy-deployment.md	chore(ops): capture deployment configuration and commands
+03098370acabb0f92e71e9bc296fc7866a09658a863c01fa14eb9f46a8548f4d	ops/handoffs/2026-12-10-console/README.md	docs(router): preserve source and verification evidence
+abbee525c9d7449cbd6cbbdee1ba66cd08c95c40c0633868366d73cb1b57995e	ops/handoffs/2026-12-10-console/console.before.yaml	chore(ops): capture deployment configuration and commands
+5fad32d48bb18040fb82bf9f400f8ee3bf5ac9e703d65507edfcde49bf2dda38	ops/handoffs/2026-12-10-console/console.running.yaml	chore(ops): capture deployment configuration and commands
+93a595839e7c8eced73f21dc8e17716ed0eee14932747b75f8792db0ac4bbde3	ops/handoffs/2026-12-10-console/containers.json	docs(router): preserve source and verification evidence
+e3d4d3fa2c855335451f6ff84f9f4b404a58cdeafa170f6c50e153a508f825ff	ops/handoffs/2026-12-10-console/email-triage.fixture.json	docs(router): preserve source and verification evidence
+5566cb29f3e6bfb152d587c831567789cee962f504cf29d18058f803d4edd930	ops/handoffs/2026-12-10-console/execution-312110.sh	chore(ops): capture deployment configuration and commands
+b72ad75fa468029114df47dc1138980622ed5c6a544fe97042aed0375e049f75	ops/handoffs/2026-12-10-console/execution-312116.sh	chore(ops): capture deployment configuration and commands
+a51811b9c9c0af923551af0a63266047c9690be0bdc255cd92ea4734bd06359a	ops/handoffs/2026-12-10-console/execution-312120.sh	chore(ops): capture deployment configuration and commands
+6448db5051a92d16cfd17beeab3741fa8b04fd5e6e125dd59e5fecf5322eea46	ops/handoffs/2026-12-10-console/execution-312128.sh	chore(ops): capture deployment configuration and commands
+b139a77fddaee3e78ab7c6b0773dadf432455c1f7fa500c75b6acaec6efadaec	ops/handoffs/2026-12-10-console/execution-312136.sh	chore(ops): capture deployment configuration and commands
+110c75373ea59c1aabbee0d65a632522af05bb45449da9ba9f98555facb6d0a7	phase0/PHASE0-REPORT-DATA.md	docs(router): preserve source and verification evidence
+fe5f57a0e3f0c9c00badb3e860bdec1e2a68bbf8bb70f1b0f2c0cdb753616b4d	phase0/alert_chain.md	docs(router): preserve source and verification evidence
+476b31b1a7cf4873f477e6b04859ae3f859722c34c30e5c94491013250f0ddfd	phase0/analyze_usage.py	feat(router): preserve release implementation
+2116cc80dcbb10805ff9dd45e99d84dff2a4160d2120915cf5830ce915cf64e0	phase0/patch_v05_phase0.py	feat(router): preserve release implementation
+9ee9a9b9b415598b67bf531fae776069561a9cb8476746c18063bfb8fdefaa52	releases/policy-a29c0654/.github/workflows/ci.yml	chore(workflows): preserve automation definition
+a01388e2bf2f255e574e19b14a57250f9fae07316cf1f592143700b4e67aff12	releases/policy-a29c0654/console/Dockerfile	docs(router): preserve source and verification evidence
+bd4a4844dc5fb4a9838e1c91b9d6f8e2b01ce61156abd7430ebe2dcebd7a4ba3	releases/policy-a29c0654/console/deploy/compose.yaml	chore(ops): capture deployment configuration and commands
+789f7316cc0930d0a8e2bd88a34f5408f682d681483e3c1fbc3f5f849ae00737	releases/policy-a29c0654/console/src/router_ui.py	feat(router): preserve release implementation
+b94b5d731cf0dde84cb6a1b21566c034e03a0530b71bf515bf81e100021d365c	releases/policy-a29c0654/deploy/docker-compose.v05.yml	chore(ops): capture deployment configuration and commands
+e63d988958f1786643a8e788db9514d97ac114d92c47ed454f5e2ebd57e88b96	releases/policy-a29c0654/src/gateway.py	feat(router): preserve release implementation
+51f2746e6d1b9183a029f092addb2cdb541ac685651d1aad9944a432bb05724f	releases/policy-a29c0654/src/governor.py	feat(router): preserve release implementation
+f64dc22c27c25f67f6e9843531bef4807d494ccdf2df52d6a9834ac1340d5aa1	releases/policy-a29c0654/src/operator_policy.py	feat(router): preserve release implementation
+728a2b65d539ca1d728180dff1abbfcf26d347ac4ef6286a0c5d0654a641859f	releases/policy-a29c0654/tests/test_console.py	test(router): preserve verified regression fixture
+ff75b8a2257d413d16cec543efbc7c8fb66986e0571ab9fb7d630a75e186c753	releases/policy-a29c0654/tests/test_operator_policy.py	test(router): preserve verified regression fixture
+779ec88ec072419f488e6d85d834ef8cb2a5ad0dd98e6ce13099b50b1d32e916	releases/policy-a29c0654/tools/check_policy_browser.py	feat(router): preserve release implementation
+184c1e9a3dc998141d5fd8a7fb71eb417cddaafc430fb2a5f6e6a0539d8bd7f6	reports/scorecard/scorecard-2026-11-27-72h.md	docs(router): preserve source and verification evidence
+ed541d6bae9c4e164050798b70b9d30237e58a7acb92b8f239bfbfd6fd3946a2	src/Dockerfile	docs(router): preserve source and verification evidence
+9565710e9a7a038fb2bd549c2cdadb2a78b4f5515d2088c540a97bdc73a8a201	src/README.md	docs(router): preserve source and verification evidence
+2890ab35db1bd366201c296066cf3b1983074c622936e8322b614e997babd2e8	src/classifier.py	feat(router): preserve release implementation
+02fb5f6f16bde6d80031cbc9653c7f0fa9e9bf0c98cff1b7fcae55f5ef01d532	src/clients.example.json	docs(router): preserve source and verification evidence
+0dd1a0c4214ed3f3c41dcac1a8a623ce8f9a345edc2c3b933de462f0576e8012	src/clients.py	feat(router): preserve release implementation
+63cec8dbd4b9beededa3ceae1937728e2150885cf800697a9dec0a4106972bca	src/gateway.py	feat(router): preserve release implementation
+51f2746e6d1b9183a029f092addb2cdb541ac685651d1aad9944a432bb05724f	src/governor.py	feat(router): preserve release implementation
+f64dc22c27c25f67f6e9843531bef4807d494ccdf2df52d6a9834ac1340d5aa1	src/operator_policy.py	feat(router): preserve release implementation
+0622be6c48e69dd8d4408b9852dc5a60d65517d1e6931cfe67bef27a0dcb802b	src/pools.py	feat(router): preserve release implementation
+a226672a6cc0165e18a8b16fa684e0e5457b3e66147e3d627ea35e7ecd6bf91a	src/quota.py	feat(router): preserve release implementation
+f011a21fb284a777104b7280024f801a9b6ec2caa1ea8a375168ef076f8f0cb2	src/registry.json	docs(router): preserve source and verification evidence
+6f44b571cadfe1dece3995ae48ee954a05290a13d49e55e0b4ba778e6b22f30e	src/registry.py	feat(router): preserve release implementation
+14f69a724c0b98d1fede414d3ec25a44c06cfe5983e02773d8a7e45501701d3d	src/requirements.txt	docs(router): preserve source and verification evidence
+3da51f6951476f9e55c9abf0771fac14c2f2f2210f1edcc70c875c011cccd7fd	src/sensitivity.py	feat(router): preserve release implementation
+9f37c376bc2c53458facd14da2f3e3db1c129e86996271b7e7ee4cc5155eea8c	src/spread.py	feat(router): preserve release implementation
+15fa31b2f5151720697c1857aac2d0d6d449085b426ffc5cc6bed1d402d464f5	src/sticky.py	feat(router): preserve release implementation
+e173cd6c86e6cf2377c504dec50dd506954817b26ae0898adc84e9b0928c6382	src/telemetry.py	feat(router): preserve release implementation
+e1366930cfbe5812ff576318cfa1af482c6a388f6064e9d1dd2db24d98017ef2	src/tiering.py	feat(router): preserve release implementation
+3f268a5fbb7da28644c5fa9bcf7893ed7711c3d15c3cb2fc8809c89d44132a19	src/toolstats.py	feat(router): preserve release implementation
+e211f6540ab0131e756d2743a9cac7bf755fcec16622cee8e9f8740d4b812a83	src/validation.py	feat(router): preserve release implementation
+a631f0a08802682f6edbf1b1b325c746e9f787d41519e226e6e7dc49d50ee37f	tests/conftest.py	test(router): preserve verified regression fixture
+75a29fc057d7001104c2133d8f27dfc5c699d1efcd78c4e99bd608cb88db4dc8	tests/e2e_live.py	test(router): preserve verified regression fixture
+ee7add73ca6fbf1827dc79a62965efeffa215d04e85d9d68d365a54d25876d06	tests/e2e_session_key/README.md	test(router): preserve verified regression fixture
+cfc69a42cd2faa1cb7c576ebd13f8cc11dede78326392efa191d6f4f8a72cb84	tests/e2e_session_key/baseline_v0102_sensitivity.py	test(router): preserve verified regression fixture
+51aab8b3ee086ebf137448d5566f5499a295ed5d5e4bbf7bc3a8bddf76dcd6fd	tests/e2e_session_key/corpus.py	test(router): preserve verified regression fixture
+4061e7ba4886d86ae4d036dc2000803a56b2f3016fcf6bbffe4cd46b4bf2d8df	tests/e2e_session_key/fuzz_and_fp.py	test(router): preserve verified regression fixture
+2e4a44dd9b8027a7cf6c3330da407b0afdf48097086e9ba94794e55ca175eddd	tests/e2e_session_key/live_overlay.json	test(router): preserve verified regression fixture
+c6df331422f8c4ee13a7c4d5856ca337ed7c263174f0da4177569c4d8d12dbe8	tests/e2e_session_key/mock_upstream.py	test(router): preserve verified regression fixture
+d8146bc627220cf709837e6629893a133b2fcd76b06f8ba1c4b5276167d2cd2c	tests/e2e_session_key/run_e2e.py	test(router): preserve verified regression fixture
+4e52f0d05960754c1f925408b227913fa8709b14ca0563c47e37e20d0fc7b85f	tests/golden/baseline-2026-11-13.json	test(router): preserve verified regression fixture
+57c77cfbc963ce8dbb6868a6397bc0774eb511c2f2f07e89151110e71d41c446	tests/golden/baseline-full-2026-11-15.json	test(router): preserve verified regression fixture
+e1530b4248b23e9f362453770dc720cfa8eb18d83864d567418b1b7beca4caa3	tests/golden/baseline-report.md	test(router): preserve verified regression fixture
+edf517aaf834f90af9b51d5a1acd9d501daf7290d5e5a8f275bef549d5d24c06	tests/golden/capture-2026-11-14-v090.json	test(router): preserve verified regression fixture
+9859d82c9fb6a8da7f49a6fe2aab1924008ccb9845b5a5d8905636970ce96c20	tests/golden/capture-2026-11-15-v091.json	test(router): preserve verified regression fixture
+615dd2de20851f8e54e151adda689cbff071af826c4028e072c7d6b721781df8	tests/golden/declared-changes-2026-11-14.json	test(router): preserve verified regression fixture
+c7c5fd249799b1a0c90e3175e141465ab7b69c0387ad4653da5957f3be56fa11	tests/golden/declared-changes-2026-11-15-v091.json	test(router): preserve verified regression fixture
+0409174a9fb1c74c8daccb06e8408cb080d0c823cd6b75d4ae25290b4b897071	tests/golden/golden_set.json	test(router): preserve verified regression fixture
+8228c2e2aa1497ee709b0b9ec880223898196b1b10ab59150a2253943c6fb823	tests/golden/replay-2026-11-15-v091.md	test(router): preserve verified regression fixture
+14415e02af12696441c63907c006ece5c5e2a88f67f92089258d6056853ecb04	tests/test_attempt_telemetry.py	test(router): preserve verified regression fixture
+4edcfbf9f3f637ec49c10f6f6d082f22f8d43d806a15b37ed9ebf39feb15e436	tests/test_breaker_enforce.py	test(router): preserve verified regression fixture
+d51f1ffe1dfb2888470b8b276dd17e910bdb5a3f0c97f4188041479235f8c964	tests/test_classifier.py	test(router): preserve verified regression fixture
+728a2b65d539ca1d728180dff1abbfcf26d347ac4ef6286a0c5d0654a641859f	tests/test_console.py	test(router): preserve verified regression fixture
+8318a62cf2cb0b97eea13838e999895f5ff3e7db12e63922750a18cd48ad63f3	tests/test_deepseek_reasoning_content.py	test(router): preserve verified regression fixture
+023fda2969ed0f7cbb0628070c8a2109f90d1d36c2f2decd0e96824f30d09327	tests/test_effort_and_gemma_shaping.py	test(router): preserve verified regression fixture
+28df0f9c01d5fd3c0d178a65003cce20fbba9d2e7f28eb54057b7829aedd2a2e	tests/test_error_body_capture.py	test(router): preserve verified regression fixture
+e742b92c49a473089b67dc48eb4a216084b58a481a8bdb6c3c6ec4ad498d8a1d	tests/test_f2_sticky_tool_errors.py	test(router): preserve verified regression fixture
+ed87e53a7d5a09b5eab9289c985bbea4152f49337f3edea8b0d4db6d89f89dca	tests/test_failure_rollup_digest.py	test(router): preserve verified regression fixture
+ef068aa0a5a790d98230c249dbe3e755e9ee4869a083d191559d26cf4526a513	tests/test_fixpass.py	test(router): preserve verified regression fixture
+ec21062aa464527d91d1f42e53742a3adb48aa4413db327f0ae3340ebe4b0953	tests/test_gateway.py	test(router): preserve verified regression fixture
+7f2f38b0424d19fc4ab2bdc058ac8d1b14d9f3f2cadd5625ea43997f0202646e	tests/test_gemini_thought_signature.py	test(router): preserve verified regression fixture
+70d976155734cc0a101bf3c3eb42e2421fc9ed1ab3110f3770d7da448742fae6	tests/test_golden_replay.py	test(router): preserve verified regression fixture
+bd1663b8811b9c60585b339b324cc092a78f475d7e455b510399d09f9d3d4025	tests/test_governor.py	test(router): preserve verified regression fixture
+242e67396a093391a320d7f64fa4f569b88efd8bd757745b4b6514be510ed9c9	tests/test_hf_catalog_tools.py	test(router): preserve verified regression fixture
+972f74ba3dd2951ee6012c150d1700e50c8505a83e800346fd388c95e3ec76fd	tests/test_keeper.py	test(router): preserve verified regression fixture
+1020ef462d8bfff1778151d181b56f6f1935fc1ddc401ab3bef766f3e29c0734	tests/test_litellm_borrows_tools.py	test(router): preserve verified regression fixture
+ff75b8a2257d413d16cec543efbc7c8fb66986e0571ab9fb7d630a75e186c753	tests/test_operator_policy.py	test(router): preserve verified regression fixture
+fa7935972b8534a0a850d216901de86ca3acd6c7f72cdbf52736e65e77ed8b63	tests/test_paid_spillway.py	test(router): preserve verified regression fixture
+c60ef98aa75bc0b668d63eabc38a6b691a4d5d03c5a6b80e24c17d2e47a7a7ff	tests/test_pin_hardening.py	test(router): preserve verified regression fixture
+07365ad2a48888a8dff073298c55ad78a10ea1e72ad6d1d2b33ccf129c8d6835	tests/test_pool_ledger.py	test(router): preserve verified regression fixture
+d623ff890e82aa4c70fedb8259732e56ced30a431eb2bef0e6aa7ce0641aa71d	tests/test_preflight.py	test(router): preserve verified regression fixture
+d347dd6e6b77f7bba9eb285d80f6c42c32d7bc064d7699cf870d81eaa35aac1f	tests/test_quality_battery.py	test(router): preserve verified regression fixture
+3dfd15a04a5d0d39fc1f9ae8863db6866e27a551460fa77db2cdfcae98cbc4d9	tests/test_quality_first_routing.py	test(router): preserve verified regression fixture
+7d0d07f8013233ffe97cb00b41f8ace1bb0d976505eeb042deb864d7b314d955	tests/test_reasoning_effort_shaping.py	test(router): preserve verified regression fixture
+9412de15bf76f405b9fb276eddc9227a6793ab1fde2e079aa5275b4bf73db060	tests/test_registry.py	test(router): preserve verified regression fixture
+4a40f6285f63dd9b11f796e2d554de7ef00d54a4c1f750c44d1613b08c022e7a	tests/test_registry_invariants.py	test(router): preserve verified regression fixture
+1ac073d8199b06d09e4d80ef5a03e2b7cd465b6099639e93e8e0e8522c10f021	tests/test_resilience.py	test(router): preserve verified regression fixture
+34a47751ae7c4ab20ca8acfe7e3ea1117d6054a68613241cf0ad9bcf56819610	tests/test_scorecard_job_d.py	test(router): preserve verified regression fixture
+e25c2255ccb348404eb3cb4d9e8d404fb57e6c7c6c559db3ce36e87aed9e2e56	tests/test_sensitivity.py	test(router): preserve verified regression fixture
+cfb154f57da1cda0b71a1aab0c79202da8dea843c935a41d29cc9f686b0c98d4	tests/test_session_key_exclusion.py	test(router): preserve verified regression fixture
+0dc6c09ad16b807780c88cc7506431489d80f46e5a3af0a9a7ef852aaf8eaec3	tests/test_shadow_alerts.py	test(router): preserve verified regression fixture
+c26c2e98fdac32ff46fba5b25036ab5b74de2d99faaefb2d33fef84b7b609fe6	tests/test_siliconflow_slot.py	test(router): preserve verified regression fixture
+c2a361f128ae7fef46cf088f134abdfa35e4ebafe3e1b48d411db4e3a1fe4f24	tests/test_smoke_providers.py	test(router): preserve verified regression fixture
+6e4733afc8eab28b76d15543d2a1d2ddb4335dce5332e37af46eed9792b9651a	tests/test_sticky_streaming.py	test(router): preserve verified regression fixture
+aba7ad2d06d63bba55974da465c1d6715f3ecede59e58ae43b2f63eafc4eabd8	tests/test_stream_commit_guard.py	test(router): preserve verified regression fixture
+b5966a4e1f938437d88e58397843af6c73858e49fcd719534c7526f7deb20727	tests/test_stream_resilience.py	test(router): preserve verified regression fixture
+78442fa3aecf796fd196f85d6e4aee7834774c16337f7e8f31e10d13db6212ca	tests/test_tool_error_avoidance.py	test(router): preserve verified regression fixture
+55d64ed295a58b38c9a8e8be64d26e93c89fb1ba337cd9f769a91ea893b6cf4e	tests/test_tool_output_budget.py	test(router): preserve verified regression fixture
+04212a767b5fa71da5be3594548420a4e5643e644338ab7e627149aeee8a2ce1	tests/test_tooling_battery.py	test(router): preserve verified regression fixture
+7af2e1b177d9f7ab034b67e06ac3d8af2dad023438563717069c4fa8ea51036e	tests/test_tooling_dimension.py	test(router): preserve verified regression fixture
+fe2262e9de7c82bd2562d476a7696d9964e12d2daf93650cf06236103d7ca0ef	tests/test_true_cost_ledger.py	test(router): preserve verified regression fixture
+dab20d900d1ad2d3ce90ccc611f58b3b2fe4c3056e74439f9fe08551447b645b	tests/test_upstream_hang_cutoff.py	test(router): preserve verified regression fixture
+2e5d87d158d23b9b3dd3e5404120ac633fb39548319c2125d0c972bb0ff39bb8	tests/test_upstream_slow_cutoff.py	test(router): preserve verified regression fixture
+319cde78aa51f32562dc21cb45100cca7541c2ae3677f5026bfb34bbc659b91e	tests/test_v01010_pii_detectors.py	test(router): preserve verified regression fixture
+cc3bc65f71bb38a12a0d17ad666badc31584e1209f66f12489c714d1605846b8	tests/test_v01011_burst_spread_pii.py	test(router): preserve verified regression fixture
+e9560964746dd2f0ed65601f489112123b8b175112df08a9673ff7dcfbc034f4	tests/test_v0105_tool_error_depth_cap.py	test(router): preserve verified regression fixture
+1432e452b69920c13bbc6f0b28aece59f884450d6a55ff75e084c0014b1e338c	tests/test_v0106_tier_shadow.py	test(router): preserve verified regression fixture
+d28b822846a0662827c6d82bddb289b2575f66d66057f115c304ae8405416536	tests/test_v0107_model_import.py	test(router): preserve verified regression fixture
+19c507b6a6a34940484cd725b8ac090ae51fd82bd1717091c1b882455dce2773	tests/test_v0108_orca_kilo.py	test(router): preserve verified regression fixture
+029b08949059bf6842a432d4fbca5dffc89d5581449b6d6135095c9cc43e46f1	tests/test_v0109_stress_hardening.py	test(router): preserve verified regression fixture
+2fc9151da3e4b0b490a732a3abc0f0b1d9b582a706b6c40c47d99cbfadcf743b	tests/test_v091_fixes.py	test(router): preserve verified regression fixture
+75d1cf9f7e4376086cbd988bc39f26916be5ea04e373ba954505d4df394360a8	tests/test_validation.py	test(router): preserve verified regression fixture
+a6d1ce3323314dc84a634fcccfdc9255a37d734991bbcd36e4f32aec3bb267b6	tests/test_warnonly_lanedead.py	test(router): preserve verified regression fixture
+779ec88ec072419f488e6d85d834ef8cb2a5ad0dd98e6ce13099b50b1d32e916	tools/check_policy_browser.py	feat(router): preserve release implementation
+79b3f5414a650ab4dff7bea3114694ef63103bc92759671bc73d508cf2a220cc	tools/discovery_tripwire.py	feat(router): preserve release implementation
+facfdfccc2d038b76a549983e4f864b1f5fd4749b72e12a02ed212f0330950ef	tools/golden_replay.py	feat(router): preserve release implementation
+95d9ee2882bc9d12a893ddd07767f955dc484a50b11a18b7657158ee936354e2	tools/hf_catalog.py	feat(router): preserve release implementation
+18b9485ac0f811ba2c30c19d632d2cea1116aa6cdcaf5c34960f6fe3687fdc2c	tools/preflight.py	feat(router): preserve release implementation
+030a29e3ad1d05e4f58f016123a1424ce9983d622454bea49e3ca3d3488c836e	tools/price_check.py	feat(router): preserve release implementation
+373e091f4d5c06fdff17cad80e9edaa4b73014f3c37ef8e6b0fbe523fbd53728	tools/quality_battery.py	feat(router): preserve release implementation
+7667233e48ad37e3d8fb55fd9d9417322560c202219e7039cf055ca3cb06a5b0	tools/reprobe.sh	chore(ops): capture deployment configuration and commands
+0ba0911213c13e702dfcb73fdf09ad760c09f500e8d670d1037a3c2de8055c97	tools/scorecard.py	feat(router): preserve release implementation
+191818daf4bee27d6a0899516901d502ad1c2a018da40bc46b62b943c9dbfc50	tools/soak_report.py	feat(router): preserve release implementation
+61599784c4f98e3c2ea5541474eaa4e476dc57a96df820ce67d0147329fdfcbb	tools/tooling_battery.py	feat(router): preserve release implementation
+9ddf35ae4147c8569acce992da49f5ce10344a48d431ebaa9c8b8b26a91daab4	workflows/README.md	chore(workflows): preserve automation definition
+32d7c7b3f99f22d029bb9cb574a2954139505e0f9b81179fc7d27b6ddb47df3f	workflows/sovereign-router-alert-chain.n8n.json	chore(workflows): preserve automation definition

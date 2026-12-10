@@ -1,0 +1,465 @@
+{
+  "name": "Daily Email Triage (n8n)",
+  "nodes": [
+    {
+      "id": "sched",
+      "name": "Sched",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 2,
+      "position": [
+        256,
+        320
+      ],
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyHour"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "gml",
+      "name": "GmailList",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        320
+      ],
+      "parameters": {
+        "jsCode": "// PRODUCTION-SAFE STUB: emit empty inbox. Restore real Gmail list at cutover.\nreturn [{ json: { messages: [], nextPageToken: null }}];"
+      }
+    },
+    {
+      "id": "dedup",
+      "name": "Dedup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        808,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const d = $getWorkflowStaticData('global');\nif (d.busy) return [{ json: { pending: [], skipped: true } }]; // prevent overlap\nd.busy = true;\ntry {\n  const seen = d.seen || {};\n  const boundary = d.boundary || 0;\n  const overflow = d.pendingOverflow || [];\n  const raw = $input.first().json;\n  const msgs = raw.messages || [];\n  const pageToken = raw.nextPageToken || null;\n  let maxTs = boundary;\n  msgs.forEach(m => { const ts = Number(m.internalDate || 0); if (ts > maxTs) maxTs = ts; });\n  // dedup Gmail against seen AND overflow (overflow preserved first)\n  const newIds = msgs.filter(m => !seen[m.id]).map(m => m.id);\n  const combined = [];\n  const guard = {};\n  [...overflow, ...newIds].forEach(id => { if (!guard[id] && !seen[id]) { guard[id]=1; combined.push(id); } });\n  const pending = combined.slice(0, 25);\n  const newOverflow = combined.slice(25);\n  if (!pageToken) d.boundary = maxTs; // pagination-aware boundary advance\n  d.pendingOverflow = newOverflow;\n  d.calls = d.calls || { classify: 0, rbody: 0, send: 0 };\n  if (pending.length === 0) return [];\n  return [{ json: { pending, boundary: maxTs, overflow: newOverflow.length, hasNext: !!pageToken } }];\n} finally {\n  d.busy = false;\n}"
+      }
+    },
+    {
+      "id": "expand",
+      "name": "Expand",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const p = $input.first().json;\nconst ids = p.pending || [];\nreturn ids.map(id => ({ json: { id: id, url: 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + id + '?format=metadata&metadataHeaders=From&metadataHeaders=Subject' } }));"
+      }
+    },
+    {
+      "id": "fetchem",
+      "name": "FetchMeta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1272,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all(); return items.map(item => ({ json: { id: item.json.id, payload: { headers: [{ name: 'From', value: 'test@example.com' }, { name: 'Subject', value: 'Test Subject ' + item.json.id }] }, snippet: 'Test snippet ' + item.json.id } }));"
+      }
+    },
+    {
+      "id": "extract",
+      "name": "Extract",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1504,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst rows = items.map(m => {\n  const json = m.json;\n  const headers = json.payload?.headers || [];\n  return { id: json.id, sender: (headers.find(h => h.name === 'From')?.value || 'Unknown'), subject: (headers.find(h => h.name === 'Subject')?.value || 'No Subject'), snippet: json.snippet || '' };\n});\nreturn [{ json: { rows: rows } }];"
+      }
+    },
+    {
+      "id": "build",
+      "name": "BuildPrompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst rows = items[0]?.json?.rows || [];\nconst submittedIds = rows.map(r => r.id);\nconst prompt = rows.map(r => `ID: ${r.id} | From: ${r.sender} | Subject: ${r.subject} | Snippet: ${r.snippet}`).join('\\n');\n\n// Store submittedIds in static data for Parse\nconst d = $getWorkflowStaticData('global');\nd.submittedIds = submittedIds;\n\nreturn [{ json: { prompt, rows, submittedIds } }];"
+      }
+    },
+    {
+      "id": "classify",
+      "name": "Classify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1736,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const inp = $input.first().json;\nconst rows = inp.rows || [];\n// production-shaped deterministic stub (inactive). Restore live router call at cutover.\nconst results = rows.map((r, i) => ({ id: r.id, category: i < 2 ? 'needs_more_context' : 'bulk_excluded', reason: i < 2 ? 'ambiguous-test' : 'bulk-excluded-test' }));\nreturn [{ json: { choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(results) }, finish_reason: 'stop' }] } }];"
+      }
+    },
+    {
+      "id": "parse",
+      "name": "Parse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst raw = items[0]?.json;\nif (!raw) return [{ json: { error: 'no_input' } }];\nconst d = $getWorkflowStaticData('global');\nconst submittedIds = d.submittedIds || [];\nlet content;\nif (raw.choices && raw.choices[0]?.message?.content) content = raw.choices[0].message.content;\nelse if (typeof raw === 'string') content = raw;\nelse return [{ json: { error: 'unexpected_format' } }];\nlet jsonStr = content.trim();\nif (jsonStr.startsWith('```')) jsonStr = jsonStr.replace(/^```[a-zA-Z]*\\n/, '').replace(/\\n```$/, '');\nlet results;\ntry { results = JSON.parse(jsonStr); } catch(e) { return [{ json: { error: 'parse_error', detail: String(e) } }]; }\nif (!Array.isArray(results)) return [{ json: { error: 'not_array' } }];\nconst allowed = ['personal_action','system_alert','stale_unreplied','bulk_excluded','needs_more_context'];\nconst byId = {};\nfor (const r of results) {\n  if (byId[r.id]) return [{ json: { error: 'duplicate_id', id: r.id } }];\n  byId[r.id] = r;\n}\nfor (const r of results) {\n  if (r.id == null || r.category == null) return [{ json: { error: 'missing_fields', id: r.id } }];\n  if (!submittedIds.includes(r.id)) return [{ json: { error: 'unknown_id', id: r.id } }];\n  if (!allowed.includes(r.category)) return [{ json: { error: 'invalid_category', id: r.id, category: r.category } }];\n}\nfor (const sid of submittedIds) {\n  if (!byId[sid]) return [{ json: { error: 'missing_id', id: sid } }];\n}\nconst needsBodyIds = results.filter(r => r.category === 'needs_more_context').map(r => r.id);\nconst actionable = results.filter(r => r.category !== 'bulk_excluded').map(r => ({ id: r.id, category: r.category, reason: r.reason }));\n// Mark ALL pass-1 classified (incl bulk) as seen -> replay costs zero model calls\nconst seen = d.seen || {};\nresults.forEach(r => { seen[r.id] = true; });\nd.seen = seen;\nreturn [{ json: { results, needsBodyIds, actionable, submittedIds } }];"
+      }
+    },
+    {
+      "id": "nbl",
+      "name": "NBList",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\n// Find Parse result\nconst parseItem = items.find(r => r.json && r.json.results && !r.json.error);\nif (!parseItem) return [];\nconst needsBodyIds = parseItem.json.needsBodyIds || [];\nif (needsBodyIds.length === 0) return [];\n// Return URLs for body fetch AND pass Parse results forward\nreturn needsBodyIds.map(id => ({ json: { id, url: 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + id + '?format=full', parseResults: parseItem.json.results } }));"
+      }
+    },
+    {
+      "id": "fetchb",
+      "name": "FetchBodies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2664,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map(item => ({ json: { id: item.json.id, payload: { body: 'Full email body text for ' + item.json.id }, parseResults: item.json.parseResults } }));"
+      }
+    },
+    {
+      "id": "extb",
+      "name": "ExtractBody",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2896,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nreturn items.map(item => ({ json: { id: item.json.id, excerpt: item.json.payload.body.substring(0, 2000), parseResults: item.json.parseResults } }));"
+      }
+    },
+    {
+      "id": "aggb",
+      "name": "AggBody",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3128,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst parseResults = items[0]?.json?.parseResults || [];\nconst txt = items.map(i => 'ID: ' + i.json.id + '\\n' + (i.json.excerpt || '')).join('\\n\\n');\nreturn [{ json: { bodyContext: txt, ids: items.map(i=>i.json.id), parseResults } }];"
+      }
+    },
+    {
+      "id": "rbody",
+      "name": "RouterBody",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst aggItem = items.find(r => r.json && r.json.bodyContext && r.json.parseResults);\nif (!aggItem) return [{ json: { error: 'no_body_input' } }];\nconst ids = aggItem.json.ids || [];\nconst parseResults = aggItem.json.parseResults || [];\n// production-shaped second-pass deterministic stub (inactive). Restore live router call at cutover.\nconst results = ids.map(id => ({ id, category: 'personal_action', reason: 'second-pass' }));\nreturn [{ json: { choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(results) }, finish_reason: 'stop' }], parseResults } }];"
+      }
+    },
+    {
+      "id": "mergeb",
+      "name": "MergeBody",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3592,
+        480
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst bodyItem = items.find(r => r.json && r.json.choices && r.json.parseResults);\nif (!bodyItem) return [{ json: { error: 'no_merge_input' } }];\nconst parseResults = bodyItem.json.parseResults;\nconst content = bodyItem.json.choices[0].message.content;\n// requested IDs for pass-2 = the currently-ambiguous entries in parseResults\nconst requestedIds = parseResults.filter(r => r.category === 'needs_more_context').map(r => r.id);\nlet bodyResults;\ntry { bodyResults = JSON.parse(content); } catch(e) { return [{ json: { error: 'rbody_parse_error', detail: String(e) } }]; }\nif (!Array.isArray(bodyResults)) return [{ json: { error: 'rbody_not_array' } }];\nconst allowed = ['personal_action','system_alert','stale_unreplied','bulk_excluded','needs_more_context'];\nconst byReq = {};\nfor (const r of bodyResults) {\n  if (byReq[r.id]) return [{ json: { error: 'rbody_duplicate', id: r.id } }];\n  byReq[r.id] = r;\n}\nfor (const r of bodyResults) {\n  if (r.id == null || r.category == null) return [{ json: { error: 'rbody_missing_fields', id: r.id } }];\n  if (!requestedIds.includes(r.id)) return [{ json: { error: 'rbody_unknown_id', id: r.id } }];\n  if (!allowed.includes(r.category)) return [{ json: { error: 'rbody_invalid_category', id: r.id, category: r.category } }];\n}\nfor (const rid of requestedIds) {\n  if (!byReq[rid]) return [{ json: { error: 'rbody_missing_id', id: rid } }];\n}\n// merge into the full batch, preserving all submitted ids/order\nlet results = JSON.parse(JSON.stringify(parseResults));\nbodyResults.forEach(br => {\n  const idx = results.findIndex(r => r.id === br.id);\n  if (idx !== -1) results[idx] = br;\n});\nconst d = $getWorkflowStaticData('global');\nconst submittedIds = d.submittedIds || results.map(r=>r.id);\nconst seenSet = new Set(results.map(r=>r.id));\nif (seenSet.size !== results.length) return [{ json: { error: 'batch_duplicate_ids' } }];\nfor (const sid of submittedIds) if (!seenSet.has(sid)) return [{ json: { error: 'batch_missing_id', id: sid } }];\nconst seen = d.seen || {};\nresults.forEach(r => { seen[r.id] = true; });\nd.seen = seen;\nconst actionable = results.filter(r => r.category !== 'bulk_excluded').map(r => ({ id: r.id, category: r.category, reason: r.reason, link: 'https://mail.google.com/mail/u/0/#inbox/' + r.id }));\nreturn [{ json: { results, actionable, requestedIds } }];"
+      }
+    },
+    {
+      "id": "assemble",
+      "name": "Assemble",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2320,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst d = $getWorkflowStaticData('global');\nconst rows = input.results || input.actionable || [];\nlet actionable;\nif (Array.isArray(input.actionable)) {\n  actionable = input.actionable.map(a => ({ id: a.id, category: a.category, reason: a.reason, link: 'https://mail.google.com/mail/u/0/#inbox/' + a.id }));\n} else {\n  actionable = rows.filter(r => r.category && r.category !== 'bulk_excluded' && r.category !== 'needs_more_context')\n    .map(r => ({ id: r.id, category: r.category, reason: r.reason, link: 'https://mail.google.com/mail/u/0/#inbox/' + r.id }));\n}\nif (actionable.length === 0) return []; // nothing actionable -> skip Signal\n// classification state already persisted (d.seen) by Parse/MergeBody; here only delivery state\nconst deliver = d.delivered || {};\nconst dest = d.signalAccount;\nconst idArr = actionable.map(a => a.id).sort();\nconst digestId = 'digest:' + idArr.join('|') + ':' + dest;\nconst lines = actionable.map(r => `\\u2022 [${r.category}] ${r.reason}\\n  ${r.link}`);\nconst short = lines.length <= 5 ? lines.join('\\n\\n') : lines.slice(0,5).join('\\n\\n') + `\\n\\n... and ${lines.length-5} more.`;\nreturn [{ json: { digest: short, digestId, count: actionable.length, dest, actionable } }];"
+      }
+    },
+    {
+      "id": "signal",
+      "name": "Signal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2552,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const inp = $input.first().json;\nconst d = $getWorkflowStaticData('global');\nif (!inp || inp.silent) return [{ json: { status: 'skipped', silent: true } }];\nconst dest = inp.dest || d.signalAccount;\nconst digestId = inp.digestId || ('digest:' + (inp.count||'') + ':' + dest);\nconst delivered = d.delivered || {};\nconst inflight = d.inflight || {};\n// stable digest id already computed upstream (Assemble). Two-part delivery-safe behavior:\n// 1) already accepted -> suppress resend, hold for review\nif (delivered[digestId]) return [{ json: { status: 'held_for_review_no_resend', digestId, count: inp.count||0, digest: inp.digest, acceptedAt: delivered[digestId].at } }];\n// 2) attempt in-flight but acceptance uncertain -> hold, no resend\nif (inflight[digestId]) return [{ json: { status: 'held_for_review_uncertain', digestId, count: inp.count||0, digest: inp.digest } }];\n// 3) fresh: record attempt durably before dispatch, then accept (stub - no network)\nconst inflight2 = inflight; inflight2[digestId] = { at: Date.now(), digest: inp.digest, count: inp.count||0 }; d.inflight = inflight2;\ndelivered[digestId] = { at: Date.now(), result: 'accepted', count: inp.count||0 };\nd.delivered = delivered; delete inflight[digestId]; d.inflight = inflight;\nreturn [{ json: { status: 'sent', digestId, count: inp.count||0, digest: inp.digest, acceptedAt: delivered[digestId].at } }];"
+      }
+    },
+    {
+      "id": "ifParse",
+      "name": "IfParse",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2100,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "requires-body",
+              "leftValue": "={{ $json.needsBodyIds && $json.needsBodyIds.length > 0 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "GmailList": {
+      "main": [
+        [
+          {
+            "node": "Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedup": {
+      "main": [
+        [
+          {
+            "node": "Expand",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand": {
+      "main": [
+        [
+          {
+            "node": "FetchMeta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FetchMeta": {
+      "main": [
+        [
+          {
+            "node": "Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract": {
+      "main": [
+        [
+          {
+            "node": "BuildPrompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BuildPrompt": {
+      "main": [
+        [
+          {
+            "node": "Classify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify": {
+      "main": [
+        [
+          {
+            "node": "Parse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NBList": {
+      "main": [
+        [
+          {
+            "node": "FetchBodies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FetchBodies": {
+      "main": [
+        [
+          {
+            "node": "ExtractBody",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ExtractBody": {
+      "main": [
+        [
+          {
+            "node": "AggBody",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AggBody": {
+      "main": [
+        [
+          {
+            "node": "RouterBody",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble": {
+      "main": [
+        [
+          {
+            "node": "Signal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse": {
+      "main": [
+        [
+          {
+            "node": "IfParse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IfParse": {
+      "main": [
+        [
+          {
+            "node": "NBList",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Assemble",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RouterBody": {
+      "main": [
+        [
+          {
+            "node": "MergeBody",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MergeBody": {
+      "main": [
+        [
+          {
+            "node": "Assemble",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sched": {
+      "main": [
+        [
+          {
+            "node": "GmailList",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

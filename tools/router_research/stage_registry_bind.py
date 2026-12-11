@@ -3,6 +3,7 @@
 Run from the repo root:
     unshare -Urnm python tools/router_research/stage_registry_bind.py
 """
+import argparse
 import asyncio
 from html.parser import HTMLParser
 import json
@@ -51,7 +52,7 @@ def atomic_replace(path, value):
     candidate.replace(path)
 
 
-async def exercise(root):
+async def exercise(root, extras):
     repo = Path.cwd()
     sys.path[:0] = [str(repo / "src"), str(repo / "console/src")]
     os.environ.clear()
@@ -70,7 +71,7 @@ async def exercise(root):
     current = json.loads((repo / "src/registry.json").read_bytes())
     modeled_old = json.loads(json.dumps(current))
     sample = next(m for m in current["models"] if m.get("enabled", True))
-    for number in range(9):
+    for number in range(extras):
         route = f"staging-only-{number}"
         modeled_old["models"].append({**sample, "id": route, "model": route, "enabled": True})
 
@@ -125,14 +126,14 @@ async def exercise(root):
             )
             assert response.status_code == 303 and response.headers["location"] == "/"
             previous = await gateway_enabled(gateway)
-            assert len(previous) == 114
+            assert len(previous) == 105 + extras
             assert await rendered_enabled(console, old_mount) == previous
             assert await rendered_enabled(console, scoped / "registry.json") == previous
 
             atomic_replace(registry, json.dumps(current))
             updated = await gateway_enabled(gateway)
             assert len(updated) == 105
-            assert len(set(previous) - set(updated)) == 9
+            assert len(set(previous) - set(updated)) == extras
             assert await rendered_enabled(console, old_mount) == previous
             assert await rendered_enabled(console, scoped / "registry.json") == updated
             assert old_mount.stat().st_ino != registry.stat().st_ino
@@ -146,7 +147,7 @@ async def exercise(root):
                 assert exc.errno == errno.EROFS
             else:
                 raise AssertionError("Staging console mount accepts writes")
-            print("PASS: atomic replace produces a nine-route gap on a file bind")
+            print(f"PASS: atomic replace produces a {extras}-route gap on a file bind")
             print("PASS: scoped read-only directory shows the same 105 enabled IDs in order")
 
             atomic_replace(registry, "invalid JSON")
@@ -166,5 +167,8 @@ async def exercise(root):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extras", type=int, choices=(9, 11), default=11)
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="router-registry-staging-") as temp:
-        asyncio.run(exercise(Path(temp)))
+        asyncio.run(exercise(Path(temp), args.extras))

@@ -18,11 +18,18 @@ from unittest.mock import patch
 import httpx
 
 
-async def run(repo: Path, now: float) -> dict:
+async def run(repo: Path, now: float, *, local_sidecar: bool = False) -> dict:
     sys.path[:0] = [str(repo / "src"), str(repo / "tools")]
     import gateway
     import golden_replay as replay
     from registry import load_registry
+
+    sidecar_transport = None
+    if local_sidecar:
+        sys.path.insert(0, str(repo / "classifier"))
+        import sidecar
+
+        sidecar_transport = httpx.ASGITransport(app=sidecar.app)
 
     registry_file = repo / "src/registry.json"
     clients_file = repo / "src/clients.example.json"
@@ -59,14 +66,21 @@ async def run(repo: Path, now: float) -> dict:
             patch.object(socket.socket, "connect_ex", reject_socket),
         ):
             config = gateway.GatewayConfig(
-                state_dir=state, registry_path=registry_file, sidecar_url=None,
+                state_dir=state,
+                registry_path=registry_file,
+                sidecar_url="http://local-sidecar.invalid" if local_sidecar else None,
                 provider_keys=provider_keys,
             )
-            app = gateway.create_app(config, upstream_transport=httpx.MockTransport(reject_upstream))
+            app = gateway.create_app(
+                config,
+                upstream_transport=httpx.MockTransport(reject_upstream),
+                sidecar_transport=sidecar_transport,
+            )
             outcomes = {}
             violations = {}
             status = Counter()
             public_sensitive = []
+            classifier_layers = Counter()
             try:
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://golden.invalid"
@@ -84,6 +98,8 @@ async def run(repo: Path, now: float) -> dict:
                         outcomes[item["id"]] = (
                             {"error": shadow["error"]} if shadow.get("error") else replay.outcome_of(shadow)
                         )
+                        classifier = shadow.get("classifier") or {}
+                        classifier_layers[classifier.get("layer", "unknown")] += 1
                         issues = replay.verify(item, shadow)
                         if issues:
                             violations[item["id"]] = issues
@@ -92,12 +108,15 @@ async def run(repo: Path, now: float) -> dict:
                             public_sensitive.append(item["id"])
             finally:
                 await app.state.http.aclose()
+                if sidecar_transport is not None:
+                    await app.state.classifier._client.aclose()
             assert not network_attempts, network_attempts
             assert not public_sensitive, public_sensitive
     historical = json.loads(baseline_file.read_text())["items"]
     drift = replay.diff_outcomes(historical, outcomes)
     new, known = replay.tally(violations, items)
     return {
+        **({"classifier_layers": dict(classifier_layers)} if local_sidecar else {}),
         "fixture_sha256": hashlib.sha256(golden_file.read_bytes()).hexdigest(),
         "registry_sha256": hashlib.sha256(registry_file.read_bytes()).hexdigest(),
         "client_template_sha256": hashlib.sha256(clients_file.read_bytes()).hexdigest(),
@@ -127,6 +146,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--local-sidecar", action="store_true",
+                        help="use the bundled TF-IDF classifier in-process")
     args = parser.parse_args()
     fixed = datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc).timestamp()
     # Do not inherit provider keys or gateway overrides from the operator shell.
@@ -134,8 +155,10 @@ def main() -> None:
     os.environ.clear()
     os.environ["TZ"] = "UTC"
     time.tzset()
+    os.environ["CLASSIFIER_EMBEDDER"] = "tfidf"
+    os.environ["ARCH_ROUTER_ENABLED"] = "0"
     sys.modules["tiktoken"] = None
-    result = asyncio.run(run(args.repo.resolve(), fixed))
+    result = asyncio.run(run(args.repo.resolve(), fixed, local_sidecar=args.local_sidecar))
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     print(json.dumps({key: value for key, value in result.items()
                       if key not in {"outcomes", "new_findings", "known_findings"}}, indent=2))

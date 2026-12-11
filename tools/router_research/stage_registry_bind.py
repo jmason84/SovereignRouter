@@ -54,7 +54,7 @@ def atomic_replace(path, value):
 
 async def exercise(root, extras):
     repo = Path.cwd()
-    sys.path[:0] = [str(repo / "src"), str(repo / "console/src")]
+    sys.path[:0] = [str(repo / "src"), str(repo / "console/src"), str(repo / "tools")]
     os.environ.clear()
     state = root / "state"
     source = root / "registry-only"
@@ -67,6 +67,7 @@ async def exercise(root, extras):
 
     from gateway import GatewayConfig, create_app
     import router_ui
+    import keeper
 
     current = json.loads((repo / "src/registry.json").read_bytes())
     modeled_old = json.loads(json.dumps(current))
@@ -154,10 +155,12 @@ async def exercise(root, extras):
             assert await gateway_enabled(gateway) == updated
             with patch.object(router_ui, "Path", return_value=scoped / "registry.json"):
                 assert (await console.get("/models")).status_code == 500
-            atomic_replace(registry, json.dumps(modeled_old))
+            atomic_replace(registry, json.dumps(current))
+            with patch.multiple(keeper, REGISTRY=registry, DATA=root / "keeper", ATOMIC_REGISTRY=True):
+                keeper.update_registry(lambda models: models.extend(modeled_old["models"][len(current["models"]):]))
             assert await gateway_enabled(gateway) == previous
             assert await rendered_enabled(console, scoped / "registry.json") == previous
-            print("PASS: gateway preserves last valid registry, both views recover on replacement")
+            print("PASS: gateway preserves last valid registry, both views recover after the keeper atomically restores the staged routes")
             print("KNOWN: console returns 500 while the published registry JSON is invalid")
     finally:
         await app.state.http.aclose()

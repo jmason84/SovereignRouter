@@ -843,6 +843,8 @@ class GatewayConfig:
     def resolved_registry_path(self) -> Path:
         if self.registry_path:
             return self.registry_path
+        if configured := os.environ.get("SOVEREIGN_REGISTRY_PATH"):
+            return Path(configured)
         candidate = self.state_dir / "registry.json"
         return candidate if candidate.exists() else Path(__file__).with_name("registry.json")
 
@@ -1216,12 +1218,12 @@ def note_stream_abort(app: FastAPI, entry: ModelEntry) -> None:
         pass
 
 
-def _file_stamp(path: Path) -> Optional[tuple[int, int]]:
+def _file_stamp(path: Path) -> Optional[tuple[int, int, int, int]]:
     try:
         found = path.stat()
     except OSError:
         return None
-    return found.st_mtime_ns, found.st_size
+    return found.st_dev, found.st_ino, found.st_mtime_ns, found.st_size
 
 
 def create_app(config: Optional[GatewayConfig] = None,

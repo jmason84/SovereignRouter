@@ -171,7 +171,8 @@ def table(headers,rows):
     return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
 
 def inventory(name):
-    return json.loads(Path('/inventory',name+'.json').read_text())[name if name=='clients' else 'models']
+    directory = os.environ.get('UI_REGISTRY_DIR', '/inventory') if name == 'registry' else '/inventory'
+    return json.loads(Path(directory, name + '.json').read_text())[name if name == 'clients' else 'models']
 
 def private(req):
     return session(req)[1]

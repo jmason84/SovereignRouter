@@ -29,6 +29,23 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
 - "Last used" is the newest recorded request (usage ledger), not the newest authenticated call.
 - Set `ROUTER_PUBLIC_URL` on the console to change the base URL shown in snippets (default `http://192.168.0.166:6075/v1`).
 
+## Changes (audit log) and dashboard history
+
+- **Changes** lists every change made in the console, newest first: when, who, action, what, detail and result.
+  Covers client create/rotate/disable/enable/delete, provider key save/undo/reload, rule and cost-warning
+  apply/rollback, paid-model approvals, sign-ins (including failed ones) and password changes. Failed attempts are
+  logged too. Filter by area; 50 rows a page; the newest 20,000 rows are kept.
+- No secrets are stored: only provider names, key fingerprints, client ids and short descriptions. A second filter
+  (`auditlog.clean`) replaces anything that looks like a key or token. Failed sign-ins keep no typed text.
+- It records console actions only. Changes made on the router itself, and changes before this log existed, are
+  not in it; rule revisions are also listed below the log from the policy store.
+- Storage: `audit` table in `auth.sqlite` on the `console-data` volume. No new volume, no new service.
+- **Dashboard** now keeps a reading of the router counters every 5 minutes (`METRICS_SAMPLE_SECONDS`, 0 turns the
+  background job off) and on each page load (at most one a minute), for 35 days. It shows a per-day chart and table
+  and the recent readings, including failed ones.
+- When the metrics exporter cannot be read, the page says why (timeout, refused, HTTP status, no counters, exporter
+  offline), shows the last good reading with its age, and keeps the history. Routing is unaffected.
+
 ## Deploy
 
 1. On VM103, from this directory at the reviewed commit:

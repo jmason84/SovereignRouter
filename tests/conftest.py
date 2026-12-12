@@ -219,3 +219,10 @@ def chat_body(text: str, **overrides) -> dict:
             "messages": [{"role": "user", "content": text}]}
     body.update(overrides)
     return body
+
+
+@pytest.fixture(autouse=True)
+def _console_never_reaches_the_live_exporter(monkeypatch):
+    """Console tests must not call the real metrics exporter or start the background sampler."""
+    monkeypatch.setenv("METRICS_URL", "http://127.0.0.1:9/metrics")
+    monkeypatch.setenv("METRICS_SAMPLE_SECONDS", "0")

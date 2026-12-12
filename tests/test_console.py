@@ -264,7 +264,7 @@ def test_status_strip_shows_gateway_health(console, monkeypatch):
 def test_planned_sections_and_rules_labels(console):
     _, client, _, _ = console
     sign_in(client)
-    for path in ("/changes", "/backup", "/capabilities"):
+    for path in ("/backup", "/capabilities"):
         reply = client.get(path)
         assert reply.status_code == 200 and "Planned." in reply.text
     rules = client.get("/policy").text

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import statistics
 import subprocess
 import sys
@@ -41,6 +42,7 @@ def env_path(name, default):
 
 
 REGISTRY = env_path('KEEPER_REGISTRY', '/inventory/registry.json')
+ATOMIC_REGISTRY = os.environ.get('KEEPER_ATOMIC_REGISTRY') == '1'
 KEY_DIR = env_path('KEEPER_KEYS', '/run/provider-keys')
 REVIEW = env_path('KEEPER_REVIEW', '/out/review.json')
 DATA = env_path('KEEPER_DATA', '/keeper')
@@ -89,8 +91,7 @@ def registry_models():
 
 
 def update_registry(change):
-    """Apply change(models) to the live file, keeping a backup. The result must
-    load before it is written. Written in place so single-file mounts see it."""
+    """Validate a change and back up the preceding registry before publishing."""
     original = REGISTRY.read_text()
     data = json.loads(original)
     change(data['models'])
@@ -103,10 +104,35 @@ def update_registry(change):
     (backups / f'registry-{time.strftime("%Y%m%d-%H%M%S")}-{secrets.token_hex(2)}.json').write_text(original)
     for old in sorted(backups.glob('registry-*.json'))[:-60]:
         old.unlink()
+    if ATOMIC_REGISTRY:
+        publish_registry(text)
+        return
+    # Keep the historical file-bind layout compatible until its migration.
     with open(REGISTRY, 'w') as handle:
         handle.write(text)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def publish_registry(text):
+    mode = stat.S_IMODE(REGISTRY.stat().st_mode)
+    with tempfile.NamedTemporaryFile(
+        mode='w', encoding='utf-8', dir=REGISTRY.parent, prefix='.registry-', delete=False,
+    ) as temporary:
+        path = Path(temporary.name)
+        try:
+            os.fchmod(temporary.fileno(), mode)
+            temporary.write(text)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            os.replace(path, REGISTRY)
+        finally:
+            path.unlink(missing_ok=True)
+    directory = os.open(REGISTRY.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 # ----------------------------------------------------------------------

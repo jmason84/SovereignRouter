@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# sr-deploy: release, check and roll back the Sovereign Router on VM103.
+#
+#   sr-deploy status                       running images vs the last applied release
+#   sr-deploy apply <release.env|sha-xxxxxxx>
+#                                          back up, pull by digest, deploy gateway then
+#                                          console, health-check, roll back on failure
+#   sr-deploy rollback                     redeploy the images recorded before the last apply
+#
+# Config: /etc/sr-deploy.conf (shell syntax) or $SR_CONF. See deploy/pipeline/README.md.
+set -euo pipefail
+
+CONF="${SR_CONF:-/etc/sr-deploy.conf}"
+[ -f "$CONF" ] && . "$CONF"
+
+: "${SR_ROOT:=/root/sovereign-router-v05}"
+: "${SR_RELEASES:=$SR_ROOT/releases}"
+: "${GATEWAY_CONTAINER:=sovereign-router-v05-gateway}"
+: "${GATEWAY_PROJECT:=sovereign-router-v05}"
+# Compose files for the gateway project, in order, as deployed (space separated).
+: "${GATEWAY_COMPOSE_FILES:=$SR_ROOT/deploy/docker-compose.v05.yml $SR_ROOT/deploy/docker-compose.override.yml $SR_ROOT/deploy/operator-policy.override.yml}"
+: "${GATEWAY_SERVICE:=gateway}"
+: "${GATEWAY_HEALTH_URL:=http://192.168.0.166:6075/health}"
+# Console stack (Portainer stack 19). Leave CONSOLE_COMPOSE_FILE empty to skip the console.
+: "${CONSOLE_COMPOSE_FILE:=}"
+: "${CONSOLE_PROJECT:=}"
+: "${CONSOLE_CONTAINER:=sovereign-router-console}"
+: "${CONSOLE_HEALTH_URL:=http://192.168.0.166:6086/login}"
+: "${GHCR_GATEWAY:=ghcr.io/jmason84/sovereign-router}"
+: "${GHCR_CONSOLE:=ghcr.io/jmason84/sovereign-router-console}"
+: "${HEALTH_WAIT_S:=90}"
+: "${SR_SMOKE_CMD:=}"          # optional: one request per client family, exit 0 on success
+: "${SR_NGINX_TEST_CMD:=}"     # optional: e.g. "docker exec <nginx> nginx -t"
+: "${SR_STAMP:=$(date +%Y%m%d-%H%M%S)}"
+
+log() { printf '[sr-deploy %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+die() { log "ERROR: $*"; exit 1; }
+
+compose_args() { local f a=(); for f in $GATEWAY_COMPOSE_FILES; do a+=(-f "$f"); done; printf '%s\n' "${a[@]}"; }
+
+running_image() { docker inspect --format '{{.Config.Image}}' "$1" 2>/dev/null || echo ""; }
+
+wait_healthy() { # container url
+  local c="$1" url="$2" waited=0 st
+  while [ "$waited" -lt "$HEALTH_WAIT_S" ]; do
+    st=$(docker inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)
+    if [ "$st" = healthy ] && curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then return 0; fi
+    sleep "${HEALTH_POLL_S:-3}"; waited=$((waited + ${HEALTH_POLL_S:-3}))
+  done
+  log "health check failed for $c (status=$st)"; return 1
+}
+
+deploy_gateway() { # image
+  local files=(); mapfile -t files < <(compose_args)
+  local ov="$REL/gateway.image.override.yml"
+  printf 'services:\n  %s:\n    image: %s\n    pull_policy: never\n' "$GATEWAY_SERVICE" "$1" > "$ov"
+  docker compose -p "$GATEWAY_PROJECT" "${files[@]}" -f "$ov" up -d --no-deps --no-build "$GATEWAY_SERVICE"
+}
+
+deploy_console() { # image
+  [ -n "$CONSOLE_COMPOSE_FILE" ] || { log "console skipped (CONSOLE_COMPOSE_FILE not set)"; return 0; }
+  CONSOLE_IMAGE="$1" docker compose -p "$CONSOLE_PROJECT" -f "$CONSOLE_COMPOSE_FILE" up -d --no-build
+}
+
+check_all() {
+  wait_healthy "$GATEWAY_CONTAINER" "$GATEWAY_HEALTH_URL" || return 1
+  [ -z "$SR_NGINX_TEST_CMD" ] || bash -c "$SR_NGINX_TEST_CMD" || return 1
+  [ -z "$SR_SMOKE_CMD" ] || bash -c "$SR_SMOKE_CMD" || return 1
+  if [ -n "$CONSOLE_COMPOSE_FILE" ]; then wait_healthy "$CONSOLE_CONTAINER" "$CONSOLE_HEALTH_URL" || return 1; fi
+}
+
+backup() {
+  mkdir -p "$REL"
+  [ -d "$SR_ROOT/state" ] || die "missing $SR_ROOT/state"
+  tar czf "$REL/state.tgz" -C "$SR_ROOT" state
+  for f in clients.json registry.json; do [ -f "$SR_ROOT/state/$f" ] && cp -a "$SR_ROOT/state/$f" "$REL/$f.before"; done
+  local files=(); mapfile -t files < <(compose_args)
+  docker compose -p "$GATEWAY_PROJECT" "${files[@]}" config > "$REL/gateway.compose.before.yml" 2>/dev/null || true
+  [ -z "$CONSOLE_COMPOSE_FILE" ] || cp -a "$CONSOLE_COMPOSE_FILE" "$REL/console.compose.before.yml"
+  { echo "GATEWAY_IMAGE=$(running_image "$GATEWAY_CONTAINER")"; echo "CONSOLE_IMAGE=$(running_image "$CONSOLE_CONTAINER")"; } > "$REL/previous.env"
+  log "backup written to $REL"
+}
+
+pull_digest() { # repo tag -> repo@sha256
+  docker pull -q "$1:$2" >/dev/null
+  docker image inspect --format '{{index .RepoDigests 0}}' "$1:$2"
+}
+
+redeploy() { # file with GATEWAY_IMAGE / CONSOLE_IMAGE
+  local G="" C=""; . "$1"; G="$GATEWAY_IMAGE"; C="${CONSOLE_IMAGE:-}"
+  [ -n "$G" ] || die "no gateway image in $1"
+  deploy_gateway "$G"
+  [ -z "$C" ] || deploy_console "$C"
+}
+
+cmd_status() {
+  local g c; g=$(running_image "$GATEWAY_CONTAINER"); c=$(running_image "$CONSOLE_CONTAINER")
+  echo "gateway running: ${g:-none}"; echo "console running: ${c:-none}"
+  local last; last=$(ls -1d "$SR_RELEASES"/*/ 2>/dev/null | sort | tail -1 || true)
+  if [ -n "$last" ] && [ -f "$last/release.env" ]; then
+    . "$last/release.env"
+    echo "last release:    ${RELEASE_TAG:-?} (${SOURCE_SHA:-?}) in $last"
+    local drift=0
+    [ "$g" = "$GATEWAY_IMAGE" ] || { echo "DRIFT gateway: running $g, release $GATEWAY_IMAGE"; drift=1; }
+    [ -z "$CONSOLE_COMPOSE_FILE" ] || [ "$c" = "$CONSOLE_IMAGE" ] || { echo "DRIFT console: running $c, release $CONSOLE_IMAGE"; drift=1; }
+    [ "$drift" = 0 ] && echo "no drift"; return "$drift"
+  fi
+  echo "no recorded release yet"
+}
+
+cmd_apply() {
+  local src="${1:-}"; [ -n "$src" ] || die "usage: sr-deploy apply <release.env|sha-xxxxxxx>"
+  REL="$SR_RELEASES/$SR_STAMP"
+  local G C TAG="" SHA=""
+  if [ -f "$src" ]; then
+    . "$src"; G="$GATEWAY_IMAGE"; C="$CONSOLE_IMAGE"; TAG="${RELEASE_TAG:-}"; SHA="${SOURCE_SHA:-}"
+    docker pull -q "$G" >/dev/null; docker pull -q "$C" >/dev/null
+  else
+    case "$src" in sha-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) die "bad release tag: $src" ;; esac
+    G=$(pull_digest "$GHCR_GATEWAY" "$src"); C=$(pull_digest "$GHCR_CONSOLE" "$src"); TAG="$src"
+  fi
+  case "$G$C" in *@sha256:*@sha256:*) ;; *) die "images must be pinned by digest" ;; esac
+  backup
+  { echo "SOURCE_SHA=$SHA"; echo "RELEASE_TAG=$TAG"; echo "GATEWAY_IMAGE=$G"; echo "CONSOLE_IMAGE=$C"; } > "$REL/release.env"
+  log "gateway -> $G"
+  deploy_gateway "$G"
+  if ! wait_healthy "$GATEWAY_CONTAINER" "$GATEWAY_HEALTH_URL"; then rollback_from "$REL" "gateway failed health check"; fi
+  log "console -> $C"
+  deploy_console "$C"
+  if ! check_all; then rollback_from "$REL" "post-deploy checks failed"; fi
+  echo applied > "$REL/status"; log "release ${TAG:-$src} applied OK"
+}
+
+rollback_from() { # release dir, reason
+  log "ROLLBACK: $2"
+  REL="$1"; [ -f "$REL/previous.env" ] || die "no previous.env in $REL"
+  redeploy "$REL/previous.env" || log "rollback redeploy reported an error"
+  # clients.json is never restored automatically: operators may have changed it since the backup.
+  [ -f "$REL/clients.json.before" ] && cmp -s "$REL/clients.json.before" "$SR_ROOT/state/clients.json" \
+    || log "clients.json differs from the pre-deploy copy; if needed: cp -a $REL/clients.json.before $SR_ROOT/state/clients.json (keep 644 root) and reload"
+  echo rolled-back > "$REL/status"
+  check_all && log "rollback healthy" || log "WARNING: still unhealthy after rollback; restore from $REL/state.tgz"
+  exit "${3:-2}"
+}
+
+cmd_rollback() {
+  local last; last=$(grep -l '^applied$' "$SR_RELEASES"/*/status 2>/dev/null | sort | tail -1 || true)
+  [ -n "$last" ] || die "no applied release to roll back"
+  rollback_from "$(dirname "$last")" "manual rollback" 0
+}
+
+case "${1:-}" in
+  status) shift; cmd_status "$@" ;;
+  apply) shift; cmd_apply "$@" ;;
+  rollback) shift; cmd_rollback "$@" ;;
+  *) echo "usage: sr-deploy status | apply <release.env|sha-xxxxxxx> | rollback" >&2; exit 64 ;;
+esac

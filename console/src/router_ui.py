@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import time
 import urllib.request
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -200,14 +201,95 @@ async def catalog_data():
     try:return await asyncio.to_thread(public_catalog)
     except (ValueError,OSError):return {}
 
+OPENROUTER_CATALOG_URL = 'https://openrouter.ai/api/v1/models'
+OPENROUTER_CATALOG_MAX_BYTES = 4 * 1024 * 1024
+openrouter_catalog_lock = asyncio.Lock()
+openrouter_catalog_cache = {}
+
+
+def fetch_openrouter_catalog():
+    request = urllib.request.Request(OPENROUTER_CATALOG_URL, headers={'Accept': 'application/json'})
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as response:
+        payload = response.read(OPENROUTER_CATALOG_MAX_BYTES + 1)
+    if len(payload) > OPENROUTER_CATALOG_MAX_BYTES:
+        raise ValueError('OpenRouter catalog exceeds the response limit')
+    document = json.loads(payload)
+    models = document.get('data') if isinstance(document, dict) else None
+    if not isinstance(models, list) or not models or any(
+        not isinstance(model, dict) or not isinstance(model.get('id'), str) or not model['id']
+        for model in models
+    ):
+        raise ValueError('Invalid OpenRouter model list')
+    return {model['id']: model for model in models}
+
+
+async def openrouter_catalog():
+    async with openrouter_catalog_lock:
+        if openrouter_catalog_cache.get('until', 0) <= time.monotonic():
+            try:
+                models = await asyncio.to_thread(fetch_openrouter_catalog)
+            except (OSError, ValueError):
+                openrouter_catalog_cache.update(stale=True, until=time.monotonic() + 60)
+            else:
+                openrouter_catalog_cache.update(models=models, stale=False, until=time.monotonic() + 900)
+        return openrouter_catalog_cache.get('models', {}), openrouter_catalog_cache['stale']
+
+
+def openrouter_price(pricing, field):
+    try:
+        price = Decimal(str(pricing.get(field)))
+        if price.is_finite() and 0 <= price <= 1_000_000:
+            return f'{price * 1_000_000:.6f}'.rstrip('0').rstrip('.')
+    except InvalidOperation:
+        pass
+    return '—'
+
+
+async def openrouter_catalog_screen(q, controls):
+    models, stale = await openrouter_catalog()
+    if not models:
+        return page('Provider catalog', nav() + controls + '<p>OpenRouter catalog unavailable.</p>', 503)
+    registry = {row['model']: row for row in inventory('registry') if row['provider'] == 'openrouter'}
+    rows = []
+    for model_id, model in sorted(models.items()):
+        name = model.get('name') or model_id
+        if q.casefold() not in f'{model_id} {name}'.casefold():
+            continue
+        route = registry.get(model_id)
+        status = ('Enabled' if route.get('enabled', True) else 'Disabled') if route else 'Catalog only'
+        architecture = model.get('architecture')
+        output = architecture.get('output_modalities') if isinstance(architecture, dict) else None
+        modalities = ', '.join(value for value in output if isinstance(value, str)) if isinstance(output, list) else ''
+        pricing = model.get('pricing')
+        pricing = pricing if isinstance(pricing, dict) else {}
+        params = model.get('supported_parameters')
+        tools = ('Yes' if 'tools' in params else 'No') if isinstance(params, list) else '—'
+        rows.append((model_id, name, route['id'] if route else '—', status, modalities or '—',
+                     model.get('context_length') or '—', tools, openrouter_price(pricing, 'prompt'),
+                     openrouter_price(pricing, 'completion')))
+    freshness = 'Showing the last successful listing. Refresh failed.' if stale else ''
+    summary = (f'<p>{len(models)} public listings from OpenRouter. Showing {len(rows)}. {freshness}</p>'
+               '<p>Published base rates. Provider, tier, account access, and additional charges may vary.</p>')
+    headers = ('Model ID', 'Name', 'Sovereign route', 'Registry', 'Output', 'Context', 'Tools',
+               'Input $/1M', 'Output $/1M')
+    return page('Provider catalog', nav() + controls + summary + table(headers, rows))
+
+
 @app.get('/catalog')
-async def catalog_screen(req:Request,provider:str='mistral'):
+async def catalog_screen(req:Request,provider:str='mistral',q:str=''):
     if not private(req):return signin()
-    entries=(await catalog_data()).get(provider,{}).get('models',{})
-    routes={m.get('model') for m in inventory('registry') if m['provider']==provider}
-    options=''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in inventory('registry')}))
-    form=f'<form><label>Provider <select name=provider>{options}</select></label><button>Show catalog</button></form>'
-    rows=[(k,m.get('name',k),', '.join(m.get('modalities',{}).get('output',[])),m.get('status','—'),'Exact ID configured' if k in routes else 'No exact ID match') for k,m in sorted(entries.items())]
+    registry = inventory('registry')
+    providers = sorted({'openrouter', *(row['provider'] for row in registry)})
+    options = ''.join(f'<option {"selected" if name == provider else ""}>{escape(name)}</option>'
+                      for name in providers)
+    form = (f'<form><label>Provider <select name=provider>{options}</select></label>'
+            f'<label>Search models<input name=q value="{escape(q)}"></label>'
+            '<button>Show catalog</button></form>')
+    if provider == 'openrouter':
+        return await openrouter_catalog_screen(q, form)
+    entries = (await catalog_data()).get(provider, {}).get('models', {})
+    routes = {row['model'] for row in registry if row['provider'] == provider}
+    rows=[(k,m.get('name',k),', '.join(m.get('modalities',{}).get('output',[])),m.get('status','—'),'Exact ID configured' if k in routes else 'No exact ID match') for k,m in sorted(entries.items()) if q.casefold() in f"{k} {m.get('name', '')}".casefold()]
     status=f'{len(rows)} public catalog entries' if entries else 'Public catalog unavailable for this provider'
     return page('Provider catalog',nav()+form+f'<p>{status}. Source: models.dev. Account access and aliases require provider verification.</p>'+table(['Model ID','Name','Output','Catalog status','Registry match'],rows))
 
@@ -225,7 +307,7 @@ async def providers(req:Request):
     <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
     <label>Provider API key<input required type=password name=key autocomplete=off></label>
     <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
-    return page('Providers',nav('/providers')+'<p><a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
+    return page('Providers',nav('/providers')+'<p><a href=/catalog>Browse public model catalogs</a> · <a href="/catalog?provider=openrouter">OpenRouter catalog</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):
@@ -264,7 +346,7 @@ async def models(req:Request,q:str='',provider:str=''):
     options='<option value="">All providers</option>'+''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in entries}))
     controls=f'<form><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
     rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
-    return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
+    return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes · <a href=\"/catalog?provider=openrouter\">OpenRouter catalog</a></p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
 
 @app.get('/clients')
 async def clients_screen(req:Request):

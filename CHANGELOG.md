@@ -7,6 +7,14 @@ reports its version at `GET /health` (`version` field) and in the
 `X-Sovereign-*` response metadata. The routing *policy* history lives in
 `docs/ROUTING-PRINCIPLES.md`; incident detail in `docs/incidents/`.
 
+## Unreleased
+
+Console client management (no routing change): `clients.json` entries may carry `disabled`, `previous_key_sha256`
+and `previous_key_expires_at`; a disabled client cannot authenticate and an old key works until its overlap ends.
+New `GET /admin/clients` (admin key: disabled, last used, spend today) and `X-Sovereign-As-Client` on `/v1/shadow`
+for the admin key (the console's test button; no model call, no ledger write). New `clientwriter` service and
+console pages for add, rotate, disable, delete and test. See `console/README.md`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

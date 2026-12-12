@@ -388,6 +388,14 @@ class QuotaStore:
                 "by_lane": grouped("lane"),
             }
 
+    def client_last_used(self) -> dict[str, float]:
+        """Newest recorded request time per client (unix seconds)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT client_id, MAX(ts) AS last FROM usage_events GROUP BY client_id"
+            ).fetchall()
+        return {r["client_id"]: r["last"] for r in rows}
+
     def client_usage(self, client_id: str, since: float, until: float) -> dict[str, Any]:
         with self._lock:
             rows = self._conn.execute(

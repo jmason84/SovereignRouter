@@ -24,7 +24,8 @@ from urllib.parse import parse_qs
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 
-from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind
+import providers as provider_defs
+from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind, test_cost
 import auditlog
 
 os.umask(0o077)
@@ -396,7 +397,7 @@ async def providers(req:Request):
     <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
     <label>Provider API key<input required type=password name=key autocomplete=off></label>
     <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
-    return page('Providers',nav('/providers')+'<p><a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
+    return page('Providers',nav('/providers')+'<p><a href=/providers/wizard>Add a provider and choose its models</a> | <a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):
@@ -595,6 +596,9 @@ PROBLEMS={
     'admin_key_rejected':'The router rejected that admin key.',
     'router_unreachable':'The router could not be reached.',
     'router_error':'The router returned an error while reloading.',
+    'invalid_provider_name':'Provider names are 3 to 32 lowercase letters, digits or hyphens, starting with a letter, and cannot be a built-in name.',
+    'invalid_base_url':'The base URL must be https on port 443 and point to a public host (no credentials, query or private address).',
+    'provider_exists':'A custom provider with that name already uses a different base URL.',
 }
 
 def problem(result):
@@ -775,7 +779,7 @@ def run_summary(title,report):
     state='finished' if report.get('finished') else 'still running'
     outcomes=(('added','Switched on'),('renewed','Re-tested, renewed'),('not_renewed','Re-test inconclusive'),
               ('rejected','Failed the tests'),('inconclusive','Too few answers'),('unreachable','Did not answer'),
-              ('deferred','Waiting'),('errors','Error'))
+              ('deferred','Waiting'),('skipped','Skipped'),('errors','Error'))
     rows=[(r['id'],label,r.get('tooling','—'),r.get('chat','—'),r.get('code','—'),r.get('reasoning','—'),
            r.get('why') or r.get('unreachable') or r.get('error') or '')
           for name,label in outcomes for r in report.get(name,[])]
@@ -1040,7 +1044,7 @@ async def client_new(req:Request):
 
 def keywriter_providers():
     import keywriter as kw
-    return kw.PROVIDERS
+    return kw.PROVIDERS  # built in only: custom providers can never be sensitive-cleared from here
 
 @app.post('/clients/create')
 async def client_create(req:Request):
@@ -1154,3 +1158,229 @@ async def client_test(req:Request,client_id:str):
           ('Level',d.get('level','—')),('Task class',d.get('task_class','—')),('Data class',d.get('data_class','—')),
           ('Eligible candidates',len(d.get('candidates') or []))]
     return page('Client test',nav('/clients')+f'<p>The router answered for {escape(client_id)}. No model was called.</p>'+table(['Field','Value'],rows)+f'<p><a href="/clients/{escape(client_id)}">Back</a></p>')
+
+
+# ---------------------------------------------------------------- provider wizard
+# Step 1 pick a preset or define a custom OpenAI-compatible provider, paste the key (saved through the
+# key writer only after it listed models). Step 2 tick models. Step 3 review the test cost and confirm;
+# the keeper tests each model and adds the ones that pass. Routing rules and the sensitive wall are the
+# keeper's, unchanged: free models serve public requests only, paid ones are never sensitive-cleared.
+WIZARD_REQUESTS=Path(os.environ.get('KEEPER_WIZARD','/requests/wizard.json'))
+WIZARD_MAX=50
+WIZARD_ROWS=200
+wizard_sessions={}
+
+def wizard_store(sid,data):
+    now=time.monotonic()
+    for token in [t for t,v in wizard_sessions.items() if v['until']<now]:del wizard_sessions[token]
+    while len(wizard_sessions)>=10:del wizard_sessions[min(wizard_sessions,key=lambda t:wizard_sessions[t]['until'])]
+    token=secrets.token_urlsafe(16)
+    wizard_sessions[token]={**data,'sid':sid,'until':now+1800}
+    return token
+
+def wizard_get(sid,token):
+    entry=wizard_sessions.get(token)
+    if not entry or entry['until']<time.monotonic() or not hmac.compare_digest(entry['sid'],sid):return None
+    return entry
+
+def usable_key(key):
+    return isinstance(key,str) and 8<=len(key)<=2048 and key.isascii() and key.isprintable() and ' ' not in key
+
+def provider_choices(listed):
+    """{name: base URL} for every provider the wizard can talk to: custom ones, then
+    registry routes' own base URLs, then presets."""
+    bases={name:base for name,base in provider_defs.PRESETS.items()}
+    try:
+        for m in inventory('registry'):
+            if m.get('base_url'):bases[m['provider']]=m['base_url']
+    except (OSError,ValueError,KeyError):pass
+    for k in listed:
+        if k.get('custom'):bases[k['provider']]=k['base_url']
+    return {k['provider']:bases[k['provider']] for k in listed if k['provider'] in bases}
+
+def probe_models(base,key):
+    request=urllib.request.Request(base.rstrip('/')+'/models',headers={'Authorization':'Bearer '+key,'Accept':'application/json','User-Agent':'SovereignRouter-Console/1.0'})
+    with urllib.request.build_opener(NoRedirect).open(request,timeout=15) as resp:
+        payload=resp.read(5_000_001)
+    if len(payload)>5_000_000:raise ValueError('model list too large')
+    return provider_defs.parse_models(payload)
+
+def wizard_fail(text,status=400):
+    return page('Add a provider',nav('/providers')+f'<p>{escape(text)}</p><p><a href=/providers/wizard>Back</a></p>',status)
+
+@app.get('/providers/wizard')
+async def wizard_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    listed=await asyncio.to_thread(keywriter,{'op':'list'})
+    if not listed.get('ok'):return page('Add a provider',nav('/providers')+f'<p>{escape(problem(listed))}</p>',503)
+    choices=provider_choices(listed['keys'])
+    options=''.join(f'<option value="{escape(n)}">{escape(n)}{" (custom)" if any(k["provider"]==n and k.get("custom") for k in listed["keys"]) else ""}</option>' for n in sorted(choices))
+    start=f"""<form method=post action=/providers/wizard/probe>{hidden(row[0])}
+    <h2>1. Provider and key</h2>
+    <label>Provider <select name=provider required><option value="">Choose a provider</option>{options}<option value=__custom__>Custom OpenAI-compatible provider</option></select></label>
+    <fieldset><legend>Custom provider only</legend>
+    <label>Name (lowercase letters, digits, hyphens)<input name=name autocomplete=off pattern="[a-z][a-z0-9-]{{1,30}}[a-z0-9]"></label>
+    <label>Base URL (https, ends where /models and /chat/completions begin)<input name=base_url autocomplete=off placeholder="https://api.example.com/v1"></label></fieldset>
+    <label>API key<input type=password name=key autocomplete=new-password required></label>
+    <label>Router admin key (optional, applies the key right away){ADMIN_FIELD}</label>
+    <p>The key is used once to list the provider's models. Only if that works is it saved, and it is never shown again.
+    Listing models makes no inference request and costs nothing.</p>
+    <button>List this provider's models</button></form>"""
+    summary=run_summary('Last wizard run',keeper_file(KEEPER_DATA/'last-wizard.json',None))
+    return page('Add a provider',nav('/providers')+'<p>Pick a preset or add any OpenAI-compatible provider, tick the models you want, and the keeper tests and adds them. There is no limit on the number of providers.</p>'+start+summary)
+
+@app.post('/providers/wizard/probe')
+async def wizard_probe(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    sid,_,fields=signed
+    listed=await asyncio.to_thread(keywriter,{'op':'list'})
+    if not listed.get('ok'):return wizard_fail(problem(listed),503)
+    choices=provider_choices(listed['keys'])
+    choice=fields.get('provider','')
+    key=fields.get('key','').strip()
+    custom=choice=='__custom__'
+    if custom:
+        name=fields.get('name','').strip().lower()
+        base=fields.get('base_url','').strip()
+        if not provider_defs.valid_name(name) or name in provider_defs.BUILTIN:return wizard_fail(PROBLEMS['invalid_provider_name'])
+        if name in choices and choices[name]!=provider_defs.check_base_url(base,resolve=False):return wizard_fail(PROBLEMS['provider_exists'])
+    else:
+        name,base=choice,choices.get(choice)
+        if not base:return wizard_fail('Choose a provider from the list.')
+    if not usable_key(key):return wizard_fail(PROBLEMS['invalid_key'])
+    base=await asyncio.to_thread(provider_defs.check_base_url,base)
+    if base is None:return wizard_fail(PROBLEMS['invalid_base_url'])
+    try:
+        models=await asyncio.to_thread(probe_models,base,key)
+    except HTTPError as e:
+        return wizard_fail({401:'The provider rejected the key.',403:'The provider denied access.',404:'The provider has no /models list at that base URL.',429:'Provider rate or quota limit reached.'}.get(e.code,f'The provider returned HTTP {e.code}.'),502)
+    except (ValueError,OSError):
+        return wizard_fail('Connection failed, or the provider did not return an OpenAI-style model list. Nothing was saved.',502)
+    if custom:
+        added=await asyncio.to_thread(keywriter,{'op':'provider_add','name':name,'base_url':base,'label':name})
+        if not added.get('ok'):
+            auditlog.record(db,'key.provider_add',name,problem(added),ok=False)
+            return wizard_fail(problem(added))
+        auditlog.record(db,'key.provider_add',name,'Custom provider defined: '+base)
+    saved=await asyncio.to_thread(keywriter,{'op':'save','provider':name,'key':key})
+    if not saved.get('ok'):
+        auditlog.record(db,'key.save',name,problem(saved),ok=False)
+        return wizard_fail(problem(saved),500)
+    auditlog.record(db,'key.save',name,('No change (same key). ' if saved.get('unchanged') else '')+f'Fingerprint {saved["key"].get("fingerprint","—")}. Saved through the provider wizard.')
+    admin=fields.get('admin_key','').strip()
+    applied=await apply_now(admin) if admin else 'The new key takes effect at the next router reload or restart.'
+    token=wizard_store(sid,{'provider':name,'models':models,'note':f'Key {"unchanged" if saved.get("unchanged") else "saved"} (fingerprint {saved["key"].get("fingerprint","—")}). {applied}'})
+    return RedirectResponse('/providers/wizard/models?t='+token,303)
+
+def wizard_listing(entry,q='',free_only=False):
+    """[(index, listing, kind, configured, free)] for the listings that match the filter."""
+    have={m.get('model') for m in inventory('registry') if m['provider']==entry['provider']}
+    rows=[]
+    for i,m in enumerate(entry['models']):
+        if q and q.casefold() not in m['id'].casefold():continue
+        free=m['input']==0 and m['output']==0
+        if free_only and not free:continue
+        rows.append((i,m,model_kind(m['id'],m['capabilities'],{}),m['id'] in have,free))
+    return rows
+
+@app.get('/providers/wizard/models')
+async def wizard_models(req:Request,t:str='',q:str='',free:str=''):
+    row=private(req)
+    if not row:return signin()
+    entry=wizard_get(session(req)[0],t)
+    if not entry:return wizard_fail('That list has expired. Start again.',404)
+    rows=wizard_listing(entry,q.strip()[:80],free=='1')
+    body=''
+    for i,m,kind,configured,is_free in rows[:WIZARD_ROWS]:
+        box='Already added' if configured else f'<input type=checkbox name=s{i} value=1 aria-label="Add {escape(m["id"])}">' if kind=='chat' else escape(kind)
+        price='Free' if is_free else f'{money(m["input"])} / {money(m["output"])}' if m['input'] is not None and m['output'] is not None else 'Not listed'
+        body+=(f'<tr><td>{box}</td><td>{escape(m["id"])}</td><td>{price}</td><td>{escape(m["context"] or "—")}</td>'
+               f'<td>{money(test_cost(m["input"],m["output"])) if kind=="chat" and not configured and m["input"] is not None and m["output"] is not None else "—"}</td></tr>')
+    shown=f'Showing {min(len(rows),WIZARD_ROWS)} of {len(rows)} matching ({len(entry["models"])} listed). ' + ('Search to narrow the list. ' if len(rows)>WIZARD_ROWS else '')
+    search=f"""<form><input type=hidden name=t value="{escape(t)}"><label>Search models<input name=q value="{escape(q)}"></label>
+    <label><input type=checkbox name=free value=1 {"checked" if free=="1" else ""}> Free models only</label><button>Filter</button></form>"""
+    choose=f"""<form method=post action=/providers/wizard/review>{hidden(row[0])}<input type=hidden name=t value="{escape(t)}">
+    <input type=hidden name=q value="{escape(q)}"><input type=hidden name=free value="{escape(free)}">
+    <div class=scroll><table><thead><tr><th>Add</th><th>Model</th><th>Input / output $ per 1M</th><th>Context</th><th>Test cost, about</th></tr></thead><tbody>{body}</tbody></table></div>
+    <h3>Lane</h3><label><select name=lane><option value=auto>Automatic: free models to public-only-free, priced models to paid</option>
+    <option value=free>All ticked models are a free tier (public-only-free)</option><option value=paid>All ticked models are paid</option></select></label>
+    <p><small>Models with no listed price need one: input and output USD per million tokens, used for every ticked model that lists none.</small></p>
+    <label>Input $/1M<input name=fallback_input inputmode=decimal autocomplete=off></label>
+    <label>Output $/1M<input name=fallback_output inputmode=decimal autocomplete=off></label>
+    <button name=action value=review>Review the ticked models</button>
+    <button name=action value=allfree>Review all free chat models listed (up to {WIZARD_MAX})</button></form>"""
+    return page('Choose models',nav('/providers')+f'<p>{escape(entry["provider"])}: {escape(entry["note"])}</p><p>{shown}Only chat models can be added here. Nothing is switched on until the tests pass.</p>'+search+choose)
+
+def wizard_selection(entry,fields):
+    """(rows to add, skipped) from a wizard form. Everything is re-derived from the stored
+    listing: the browser only says which entries and which lane."""
+    free_only=fields.get('free')=='1'
+    visible=wizard_listing(entry,fields.get('q','').strip()[:80],free_only)
+    if fields.get('action')=='allfree':
+        picked=[x for x in visible if x[4] and x[2]=='chat' and not x[3]]
+    else:
+        wanted={int(k[1:]) for k in fields if re.fullmatch(r's\d{1,5}',k)}
+        picked=[x for x in wizard_listing(entry) if x[0] in wanted and x[2]=='chat' and not x[3]]
+    lane=fields.get('lane','auto')
+    def fallback(name):
+        try:value=float(fields.get(name,''))
+        except ValueError:return None
+        return value if 0<value<100_000 else None
+    fb_in,fb_out=fallback('fallback_input'),fallback('fallback_output')
+    rows,skipped=[],[]
+    for i,m,kind,configured,is_free in picked[:WIZARD_MAX]:
+        free=lane=='free' or (lane=='auto' and is_free)
+        price_in,price_out=(0.0,0.0) if free else (m['input'] if m['input'] is not None else fb_in,m['output'] if m['output'] is not None else fb_out)
+        if not free and not (price_in and price_out):
+            skipped.append((m['id'],'No usable price: enter a fallback price or choose the free tier'))
+            continue
+        rows.append({'index':i,'model':m['id'],'free':free,'input':price_in,'output':price_out,'context':m['context'],'reasoning':m['reasoning']})
+    if len(picked)>WIZARD_MAX:skipped.append((f'{len(picked)-WIZARD_MAX} more','Over the limit of '+str(WIZARD_MAX)+' per batch; add them in another batch'))
+    return rows,skipped
+
+async def wizard_review_data(req):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed,None,None,None
+    sid,csrf,fields=signed
+    entry=wizard_get(sid,fields.get('t',''))
+    if not entry:return wizard_fail('That list has expired. Start again.',404),None,None,None
+    rows,skipped=wizard_selection(entry,fields)
+    if not rows:
+        text='Nothing can be added from that selection.'+''.join(f' {m}: {why}.' for m,why in skipped)
+        return wizard_fail(text),None,None,None
+    return None,(entry,csrf,fields),rows,skipped
+
+@app.post('/providers/wizard/review')
+async def wizard_review(req:Request):
+    problem_page,context,rows,skipped=await wizard_review_data(req)
+    if problem_page:return problem_page
+    entry,csrf,fields=context
+    total=sum(test_cost(r['input'],r['output']) for r in rows)
+    hiddens=''.join(f'<input type=hidden name=s{r["index"]} value=1>' for r in rows)
+    keep=''.join(f'<input type=hidden name={n} value="{escape(fields.get(n,""))}">' for n in ('t','lane','fallback_input','fallback_output'))
+    table_rows=[(r['model'],'public-only-free' if r['free'] else 'paid','Free' if r['free'] else f'{money(r["input"])} / {money(r["output"])}',r['context'] or '—',money(test_cost(r['input'],r['output']))) for r in rows]
+    confirm=f"""<form method=post action=/providers/wizard/add>{hidden(csrf)}{keep}{hiddens}
+    <p>Estimated test cost for all {len(rows)}: <strong>{money(total)}</strong> (free models cost nothing). Each model runs the tool and quality tests.
+    A model that passes is switched on. Free ones serve public requests only, paid ones never receive sensitive requests. Failing models are not added.</p>
+    <button>Test and add {len(rows)} models</button></form>"""
+    skipped_html=('<h2>Left out</h2>'+table(['Model','Why'],skipped)) if skipped else ''
+    return page('Review and confirm',nav('/providers')+f'<p>{escape(entry["provider"])}</p>'+table(['Model','Lane','Input / output $ per 1M','Context','Test cost, about'],table_rows)+skipped_html+confirm)
+
+@app.post('/providers/wizard/add')
+async def wizard_add(req:Request):
+    problem_page,context,rows,skipped=await wizard_review_data(req)
+    if problem_page:return problem_page
+    entry=context[0]
+    request={'id':secrets.token_hex(8),'at':int(time.time()),'provider':entry['provider'],
+             'models':[{k:r[k] for k in ('model','free','input','output','context','reasoning')} for r in rows]}
+    queued=keeper_file(WIZARD_REQUESTS,[])
+    queued=[q for q in queued if isinstance(q,dict)][-49:]+[request]
+    temporary=WIZARD_REQUESTS.with_suffix('.tmp')
+    temporary.write_text(json.dumps(queued))
+    temporary.chmod(0o644)  # the keeper runs as another user and only reads
+    os.replace(temporary,WIZARD_REQUESTS)
+    auditlog.record(db,'models.wizard_queue',entry['provider'],f'{len(rows)} models queued for testing: '+', '.join(r['model'] for r in rows[:8])+(' and more' if len(rows)>8 else ''))
+    wizard_sessions.pop(context[2].get('t',''),None)
+    return page('Queued',nav('/providers')+f'<p>{len(rows)} models queued for {escape(entry["provider"])}. Testing starts within a minute; progress shows under "Last wizard run" on <a href=/providers/wizard>Add a provider</a>. Passing models are switched on automatically.</p>')

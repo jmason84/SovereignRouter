@@ -15,6 +15,12 @@ New `GET /admin/clients` (admin key: disabled, last used, spend today) and `X-So
 for the admin key (the console's test button; no model call, no ledger write). New `clientwriter` service and
 console pages for add, rotate, disable, delete and test. See `console/README.md`.
 
+Console provider wizard (no gateway or routing change): Providers > "Add a provider and choose its models". Pick a preset
+or define a custom OpenAI-compatible provider (name and https base URL), list all of its models, tick the ones to add,
+review the estimated test cost, and the keeper tests and adds those that pass. The built-in list of 24 providers is no
+longer a limit: custom definitions live in `providers.json` beside the key files, written only by `keywriter`. See
+`console/README.md`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

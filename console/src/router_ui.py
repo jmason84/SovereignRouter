@@ -423,10 +423,10 @@ async def keys_screen(req:Request):
     <label>Provider <select name=provider required><option value="">Choose a provider</option>{options}</select></label>
     <label>API key<input type=password name=key autocomplete=new-password required></label>
     <label>Router admin key (optional, applies the change right away){ADMIN_FIELD}</label>
-    {PASSWORD_FIELD}<button>Save key</button></form>"""
+    <button>Save key</button></form>"""
     undoable=''.join(f'<option>{escape(k["provider"])}</option>' for k in result['keys'] if k['can_undo'])
     undo=f"""<h2>Put back the previous key</h2><form method=post action=/settings/keys/undo>{hidden(csrf)}
-    <label>Provider <select name=provider>{undoable}</select></label>{PASSWORD_FIELD}<button>Restore previous key</button></form>""" if undoable else ''
+    <label>Provider <select name=provider>{undoable}</select></label><button>Restore previous key</button></form>""" if undoable else ''
     apply=f"""<h2>Apply saved keys</h2><form method=post action=/settings/keys/reload>{hidden(csrf)}
     <label>Router admin key<input type=password name=admin_key autocomplete=new-password required></label><button>Reload router</button></form>
     <p>Reload also re-reads the model registry and client list.</p>"""
@@ -437,8 +437,6 @@ async def change_key(req,operation):
     signed=await signed_form(req)
     if not isinstance(signed,tuple):return signed
     fields=signed[2]
-    failed=password_problem(confirm_password(fields.get('password','')),'/settings/keys')
-    if failed:return failed
     provider=fields.get('provider','')
     message={'op':operation,'provider':provider}
     if operation=='save':message['key']=fields.get('key','').strip()
@@ -582,7 +580,7 @@ async def approvals_screen(req:Request,q:str=''):
     if boxes:
         choose=(f'<form method=post action=/approvals>{hidden(row[0])}<div class=scroll><table><thead><tr><th>Approve</th><th>Provider</th><th>Model</th>'
             f'<th>Input $/1M</th><th>Output $/1M</th><th>Context</th><th>Test cost, about</th></tr></thead><tbody>{boxes}</tbody></table></div>'
-            f'{PASSWORD_FIELD}<button>Test and add the ticked models</button></form>')
+            f'<button>Test and add the ticked models</button></form>')
     else:
         choose='<p>No paid models are waiting.</p>'
     intro=('<p>Free models are tested and switched on automatically, for public requests only. Paid models wait here. '
@@ -598,8 +596,6 @@ async def approve_models(req:Request):
     signed=await signed_form(req)
     if not isinstance(signed,tuple):return signed
     fields=signed[2]
-    failed=password_problem(confirm_password(fields.get('password','')),'/approvals')
-    if failed:return failed
     known={c['key'] for c in keeper_file(KEEPER_DATA/'queue.json',[])}
     chosen=[v for k,v in fields.items() if k.startswith('m') and v in known][:QUEUE_PAGE]
     back='<p><a href=/approvals>Back to new models</a></p>'
@@ -689,9 +685,6 @@ async def policy_change(req: Request, operation: str):
     try:
         base, policy, restore, summary = proposed_policy(fields)
         if operation == 'apply':
-            problem_page = password_problem(confirm_password(fields.get('password','')), '/policy')
-            if problem_page:
-                return problem_page
             operator_policy.commit(base, policy, restore)
             return RedirectResponse('/policy',303)
         if operation not in ('preview','test'):
@@ -714,7 +707,7 @@ async def policy_change(req: Request, operation: str):
                     (trace['task_class'], (trace.get('would_route_to') or {}).get('model','No eligible route'), trace['data_class'])])
                 content += table(['Skipped model','Reason'],[(x['model'],x['reason']) for x in trace['skipped']])
             content += f'<form method=post action=/policy/test>{carry}<label>Sample request<input name=sample required></label><label>Client API key<input type=password name=client_key required autocomplete=off></label><button>Test route without inference</button></form>'
-        content += f'<form method=post action=/policy/apply>{carry}{PASSWORD_FIELD}<button>Apply revision</button></form>'
+        content += f'<form method=post action=/policy/apply>{carry}<button>Apply revision</button></form>'
         return page('Preview policy change', nav('/policy') + content)
     except (KeyError, ValueError, InvalidOperation, OSError, sqlite3.Error) as exc:
         detail = str(exc) if type(exc) is ValueError else 'Check the submitted fields, policy volume and gateway availability.'

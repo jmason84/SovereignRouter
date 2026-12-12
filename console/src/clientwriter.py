@@ -58,7 +58,8 @@ def save(document):
         # The gateway must still be able to read the file: keep its mode.
         mode = stat.S_IMODE(CLIENTS_FILE.stat().st_mode)
         REVISIONS.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + f"-{secrets.token_hex(2)}"
+        # Nanoseconds keep revisions in order even within one second.
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + f"-{time.time_ns() % 10**9:09d}"
         write(REVISIONS / f"{stamp}.json", CLIENTS_FILE.read_bytes())
         for old in sorted(REVISIONS.glob("*.json"))[:-KEEP_REVISIONS]:
             old.unlink()

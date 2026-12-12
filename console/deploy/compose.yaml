@@ -73,23 +73,14 @@ services:
   # It needs the state directory (atomic replace) but only touches clients.json
   # and clients.revisions. No TCP listener; its internal network is used to call
   # the gateway (reload, last used, test). Optional: CLIENTWRITER_ADMIN_KEY_FILE.
-  clientwriter-init:
-    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
-    pull_policy: never
-    network_mode: none
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    cap_add: [CHOWN]
-    security_opt: [no-new-privileges:true]
-    healthcheck: {disable: true}
-    entrypoint: ["python","-c","import os; os.chown('/run/clientwriter',10001,10001)"]
-    volumes: ["clientwriter-socket:/run/clientwriter"]
   clientwriter:
     image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
     pull_policy: never
     container_name: sovereign-router-clientwriter
-    user: "10001:10001"
+    # root without capabilities: the state directory is root-owned (runbook), and the
+    # replaced clients.json must stay root:root 0644 so the gateway can read it
+    # (see docs/incidents/2026-11-09-twenty-crm-client-key-outage.md).
+    user: "0:0"
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -100,8 +91,6 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       CLIENTS_FILE: /state/clients.json
       CLIENT_REVISIONS: /state/clients.revisions
-    depends_on:
-      clientwriter-init: {condition: service_completed_successfully}
     entrypoint: ["python","/console/clientwriter.py"]
     healthcheck:
       test: ["CMD","python","/console/clientwriter.py","ping"]

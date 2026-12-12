@@ -172,6 +172,11 @@ def table(headers,rows):
     return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
 
 def inventory(name):
+    if name=='clients':
+        # clients.json is replaced atomically by the client writer, which leaves a
+        # single-file bind mount pointing at the old file, so ask the writer first.
+        listed=clientwriter({'op':'list'})
+        if listed.get('ok'):return listed['clients']
     return json.loads(Path('/inventory',name+'.json').read_text())[name if name=='clients' else 'models']
 
 def private(req):

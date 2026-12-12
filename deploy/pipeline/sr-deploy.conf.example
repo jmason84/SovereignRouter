@@ -1,0 +1,11 @@
+# /etc/sr-deploy.conf on VM103. Fill in from the baseline capture (README step 2).
+SR_ROOT=/root/sovereign-router-v05
+GATEWAY_COMPOSE_FILES="/root/sovereign-router-v05/deploy/docker-compose.v05.yml /root/sovereign-router-v05/deploy/docker-compose.override.yml /root/sovereign-router-v05/deploy/operator-policy.override.yml"
+GATEWAY_HEALTH_URL=http://192.168.0.166:6075/health
+# Console = Portainer stack 19. Point at a saved copy of the live stack file with ${CONSOLE_IMAGE}
+# in place of the image tag; leave empty to deploy the gateway only.
+CONSOLE_COMPOSE_FILE=
+CONSOLE_PROJECT=
+CONSOLE_HEALTH_URL=http://192.168.0.166:6086/login
+# SR_NGINX_TEST_CMD="docker exec <nginx-container> nginx -t"
+# SR_SMOKE_CMD="/root/sovereign-router-v05/deploy/pipeline/smoke.sh"   # one request per client, exit 0 if all 200

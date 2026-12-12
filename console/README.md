@@ -29,6 +29,27 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
 - "Last used" is the newest recorded request (usage ledger), not the newest authenticated call.
 - Set `ROUTER_PUBLIC_URL` on the console to change the base URL shown in snippets (default `http://192.168.0.166:6075/v1`).
 
+## Provider wizard (Providers > Add a provider and choose its models)
+
+1. **Provider and key.** Pick a preset, or "Custom OpenAI-compatible provider" (name, https base URL on port 443 that
+   resolves to a public address: no credentials, query string, localhost or private ranges, no redirects followed).
+   The key is used once to call `<base>/models`. Only if that works is the key saved (through `keywriter`, never
+   shown again) and, for a custom provider, its definition written to `providers.json` next to the key files.
+   Optional admin key applies the new key to the router right away.
+2. **Tick models.** Every listed model is shown with price (where the provider lists one), context and an estimated test
+   cost. Only chat models can be ticked; embedding, speech, image and similar models are shown but not selectable.
+   Search, "free models only", and a review-all-free button (up to 50 per batch).
+3. **Review and confirm.** Lane is automatic (free to `public-only-free`, priced to `paid`) or forced for the batch. A
+   model with no listed price needs a fallback price, or must be marked free tier. The total test cost is shown first.
+4. **Test and add.** The console queues a request in `/requests/wizard.json`; the keeper (`run_wizard`) re-validates it,
+   takes the base URL from `providers.json`, the registry or the preset (never from the request), runs the same tests as
+   the daily run, and adds the models that pass. Added entries are `sensitive_cleared: false` and
+   `spillway_sensitive_excluded: true`; free ones are `public_data_only`. Routing rules are unchanged.
+
+Limits to know: custom providers cannot be sensitive-cleared from the console (the clearing list is built-in names only),
+and the wizard has no remove-provider action yet. `providers.json` is read by the keeper through its existing read-only
+secrets mount, so no compose change is needed.
+
 ## Deploy
 
 1. On VM103, from this directory at the reviewed commit:

@@ -37,3 +37,9 @@ def fetch_catalog():
     catalog=json.loads(payload)
     if not isinstance(catalog,dict):raise ValueError("Invalid catalog")
     return catalog
+
+# Whole-test token estimate, used for the paid ceiling and the cost shown before approval.
+TEST_INPUT_TOKENS,TEST_OUTPUT_TOKENS=90_000,8_000
+
+def test_cost(price_in,price_out):
+    return ((price_in or 0)*TEST_INPUT_TOKENS+(price_out or 0)*TEST_OUTPUT_TOKENS)/1e6

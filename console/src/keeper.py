@@ -32,7 +32,8 @@ import quality_battery
 import tooling_battery
 from clients import sha256_hex
 from gateway import GatewayConfig, create_app
-from kinds import CATALOG_NAMES, fetch_catalog, model_kind
+import providers
+from kinds import CATALOG_NAMES, fetch_catalog, model_kind, test_cost
 from registry import PROVIDER_BASE_URLS, load_registry, validate_entry
 
 
@@ -45,6 +46,7 @@ KEY_DIR = env_path('KEEPER_KEYS', '/run/provider-keys')
 REVIEW = env_path('KEEPER_REVIEW', '/out/review.json')
 DATA = env_path('KEEPER_DATA', '/keeper')
 APPROVALS = env_path('KEEPER_APPROVALS', '/requests/approvals.json')
+WIZARD = env_path('KEEPER_WIZARD', '/requests/wizard.json')
 GRADE_IN = env_path('GRADE_IN', '/grade-in')
 GRADE_OUT = env_path('GRADE_OUT', '/grade-out')
 
@@ -56,8 +58,7 @@ PROVIDER_PACE = {'cerebras': 13.0}
 RUN_AT = os.environ.get('KEEPER_RUN_AT', '03:20')
 GIVE_UP_AFTER = 5          # consecutive failed calls
 PASSING_CHAT = 3
-# Whole-test token estimate, used for the paid ceiling and the approval page.
-TEST_INPUT_TOKENS, TEST_OUTPUT_TOKENS = 90_000, 8_000
+WIZARD_MAX_MODELS = 50  # per request
 META_ROUTERS = re.compile(r'^(openrouter/(auto|free)|kilo-auto/|orcarouter/(auto|free))|free-router')
 
 
@@ -183,10 +184,6 @@ def pick_free(found, models, state, limit, today):
             if len(picked) >= limit:
                 break
     return picked
-
-
-def test_cost(price_in, price_out):
-    return ((price_in or 0) * TEST_INPUT_TOKENS + (price_out or 0) * TEST_OUTPUT_TOKENS) / 1e6
 
 
 def paid_queue(found, models):
@@ -505,6 +502,82 @@ def run_approvals(grader=grade):
     return report
 
 
+def provider_base(provider, models):
+    """The base URL the keeper trusts: a custom provider's stored URL, a route
+    already in the registry, or the preset. Never a value from a request."""
+    custom = providers.load_custom(KEY_DIR)
+    if provider in custom:
+        return custom[provider]['base_url']
+    for m in models:
+        if m['provider'] == provider and m.get('base_url'):
+            return m['base_url']
+    return providers.PRESETS.get(provider) or PROVIDER_BASE_URLS.get(provider)
+
+
+def number(value):
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 100_000
+    return float(value) if ok else None
+
+
+def wizard_candidates(request, models, keys, report):
+    """Rows of a provider-wizard request that may be tested, checked again here
+    because the request file is written by the console, not by this process."""
+    provider = request.get('provider')
+    if provider not in providers.BUILTIN + tuple(providers.load_custom(KEY_DIR)):
+        report['errors'].append({'id': str(provider)[:40], 'error': 'unknown provider'})
+        return []
+    base = provider_base(provider, models)
+    if provider not in keys or not base:
+        report['skipped'].append({'id': provider, 'why': 'no provider key' if base else 'no base URL'})
+        return []
+    have = {(m['provider'], m['model']) for m in models}
+    found = []
+    for row in request.get('models', [])[:WIZARD_MAX_MODELS]:
+        name = row.get('model') if isinstance(row, dict) else None
+        if not isinstance(name, str) or not 0 < len(name) <= 200:
+            continue
+        label = f'{provider}/{name}'
+        price_in, price_out = number(row.get('input')), number(row.get('output'))
+        free = row.get('free') is True
+        if (provider, name) in have:
+            report['skipped'].append({'id': label, 'why': 'already in the registry'})
+        elif not free and not (price_in and price_out):
+            report['skipped'].append({'id': label, 'why': 'paid model without a price'})
+        else:
+            context = row.get('context')
+            found.append({'provider': provider, 'model': name, 'base': base, 'free': free,
+                          'input': 0.0 if free else price_in, 'output': 0.0 if free else price_out,
+                          'context': context if isinstance(context, int) and 0 < context < 100_000_000 else None,
+                          'reasoning': row.get('reasoning') is True})
+    return found
+
+
+def run_wizard(grader=grade):
+    """Test and add the models ticked in the console's provider wizard. Each
+    request is recorded before its tests run, so a request is never paid for twice."""
+    state = load_state()
+    state.setdefault('wizard', {})
+    waiting = [r for r in read_json(WIZARD, []) if isinstance(r, dict)
+               and isinstance(r.get('id'), str) and state['wizard'].get(r['id']) != r.get('at')]
+    if not waiting:
+        return None
+    today = date.today().isoformat()
+    report, keys = new_report('wizard', today), provider_keys()
+    report['skipped'] = []
+    for request in waiting:
+        state['wizard'][request['id']] = request.get('at')
+        write_json(DATA / 'state.json', state)
+        found = wizard_candidates(request, registry_models(), keys, report)
+        write_json(DATA / 'last-wizard.json', report)
+        for c in found:
+            log(f"testing wizard model {c['provider']} {c['model']}")
+            guarded(report, key_of(c), lambda: add_model(c, keys, report, grader, today))
+            write_json(DATA / 'last-wizard.json', report)
+    report['finished'] = int(time.time())
+    write_json(DATA / 'last-wizard.json', report)
+    return report
+
+
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
     log(f'model keeper ready; daily run at {RUN_AT}')
@@ -513,6 +586,7 @@ def main():
             if time.strftime('%H:%M') >= RUN_AT and load_state().get('last_daily') != date.today().isoformat():
                 run_daily()
             run_approvals()
+            run_wizard()
         except Exception as error:
             log(f'run failed: {type(error).__name__}: {error}')
         write_json(DATA / 'heartbeat.json', {'at': int(time.time())})

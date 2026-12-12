@@ -16,16 +16,18 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import providers
+
 KEY_DIR = Path(os.environ.get("KEY_DIR", "/keys"))
 SOCKET = os.environ.get("KEY_SOCKET", "/run/keywriter/keys.sock")
 RELOAD_URL = os.environ.get(
     "RELOAD_URL", "http://sovereign-router-v05-gateway:6075/admin/reload")
-PROVIDERS = (
-    "aion", "anthropic", "cerebras", "cloudflare", "deepinfra", "deepseek",
-    "google", "groq", "huggingface", "jina", "kilo", "meta", "mistral",
-    "novita", "nrouter", "nvidia", "ollama", "openai", "openrouter",
-    "orcarouter", "siliconflow", "unorouter", "voyage", "zai",
-)
+PROVIDERS = providers.BUILTIN  # built in; custom providers are added at run time
+
+
+def known():
+    """Built-in providers plus any custom ones added through the console."""
+    return providers.known(KEY_DIR)
 
 
 def usable(key):
@@ -94,16 +96,43 @@ def reload_router(admin_key):
     return {"ok": True, "models": models}
 
 
+def add_provider(message):
+    """Define a custom OpenAI-compatible provider: a name and an https base URL."""
+    name = message.get("name")
+    if not providers.valid_name(name) or name in providers.BUILTIN:
+        return {"ok": False, "error": "invalid_provider_name"}
+    base = providers.check_base_url(message.get("base_url"), resolve=False)  # the console resolves; this container has no egress
+    if base is None:
+        return {"ok": False, "error": "invalid_base_url"}
+    custom = providers.load_custom(KEY_DIR)
+    if name in custom and custom[name]["base_url"] != base:
+        return {"ok": False, "error": "provider_exists"}
+    if name not in custom:
+        label = str(message.get("label") or name).strip()[:60] or name
+        custom[name] = {"label": label, "base_url": base}
+        write(KEY_DIR / "providers.json",
+              (json.dumps({"providers": custom}, indent=1) + "\n").encode())
+        print(json.dumps({"at": int(time.time()), "action": "provider_add", "provider": name,
+                          "base_url": base}), flush=True)
+    return {"ok": True, "provider": name, "base_url": base}
+
+
 def handle(message):
     operation = message.get("op")
     if operation == "ping":
         return {"ok": True}
     if operation == "list":
-        return {"ok": True, "keys": [describe(p) for p in PROVIDERS]}
+        custom = providers.load_custom(KEY_DIR)
+        return {"ok": True, "keys": [
+            {**describe(p), **({"custom": True, "base_url": custom[p]["base_url"],
+                               "label": custom[p]["label"]} if p in custom else {})}
+            for p in providers.BUILTIN + tuple(sorted(custom))]}
+    if operation == "provider_add":
+        return add_provider(message)
     if operation == "reload":
         return reload_router(message.get("admin_key"))
     provider = message.get("provider")
-    if provider not in PROVIDERS:
+    if provider not in known():
         return {"ok": False, "error": "unknown_provider"}
     current, previous = paths(provider)
     if operation == "save":

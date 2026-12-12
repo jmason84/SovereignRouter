@@ -1952,6 +1952,20 @@ def create_app(config: Optional[GatewayConfig] = None,
         return {"reloaded": True, "models": len(app.state.registry.entries),
                 "clients": sorted(app.state.clients.clients)}
 
+    @app.get("/admin/clients")
+    async def admin_clients(request: Request) -> Any:
+        """Per-client lifecycle and activity for the console. No key material."""
+        if not auth_admin(request):
+            return _err(401, "admin key required", "authentication_error")
+        now = time.time()
+        last = app.state.store.client_last_used()
+        return {"clients": {
+            cid: {"disabled": c.disabled,
+                  "last_used_at": last.get(cid),
+                  "spent_today_usd": app.state.governor.client_spent_today(cid, now),
+                  "daily_target_usd": c.daily_target_usd}
+            for cid, c in app.state.clients.clients.items()}}
+
     @app.get("/admin/routes")
     async def admin_routes(request: Request) -> Any:
         if not auth_admin(request):
@@ -2030,6 +2044,14 @@ def create_app(config: Optional[GatewayConfig] = None,
     async def shadow(request: Request) -> Any:
         refresh_registry()
         client = auth_client(request)
+        # The console's "Test this client" button: the admin key may ask for a
+        # decision as a named client, so no client key is ever pasted. Shadow
+        # calls no model and writes no usage.
+        as_client = request.headers.get("x-sovereign-as-client")
+        if client is None and as_client and auth_admin(request):
+            client = app.state.clients.get(as_client)
+            if client is None:
+                return _err(404, "unknown client", "invalid_request")
         if client is None:
             return _err(401, "invalid API key", "authentication_error")
         try:

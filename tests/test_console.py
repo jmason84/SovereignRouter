@@ -69,7 +69,7 @@ def test_anonymous_is_redirected(console):
 def test_save_replace_undo_never_shows_keys(console):
     _, client, keys, _ = console
     csrf = sign_in(client)
-    fields = {"csrf": csrf, "provider": "groq", "key": OLD, "password": PASSWORD}
+    fields = {"csrf": csrf, "provider": "groq", "key": OLD}
     first = post(client, "/settings/keys/save", fields)
     assert first.status_code == 200 and OLD not in first.text
     path = keys / "groq.key"
@@ -85,11 +85,10 @@ def test_save_replace_undo_never_shows_keys(console):
     assert [p.name for p in keys.iterdir() if p.suffix == ".key"] == ["groq.key"]
 
 
-def test_save_needs_password_csrf_origin_and_known_provider(console):
+def test_save_needs_session_csrf_origin_and_known_provider(console):
     _, client, keys, _ = console
     csrf = sign_in(client)
-    fields = {"csrf": csrf, "provider": "groq", "key": NEW, "password": PASSWORD}
-    assert post(client, "/settings/keys/save", {**fields, "password": "wrong"}).status_code == 401
+    fields = {"csrf": csrf, "provider": "groq", "key": NEW}
     assert post(client, "/settings/keys/save", {**fields, "csrf": "wrong"}).status_code == 403
     assert post(client, "/settings/keys/save", fields, origin="https://evil.example").status_code == 403
     for provider in ("../client-keys", "client-keys.txt", "nope", ""):
@@ -98,13 +97,19 @@ def test_save_needs_password_csrf_origin_and_known_provider(console):
     assert not list(keys.iterdir())
 
 
-def test_repeated_wrong_confirmation_locks(console):
-    _, client, keys, _ = console
-    fields = {"csrf": sign_in(client), "provider": "groq", "key": NEW, "password": "wrong"}
+def test_repeated_wrong_current_password_locks_password_change(console):
+    _, client, _, _ = console
+    fields = {"csrf": sign_in(client), "password": "wrong", "new": "a-brand-new-password", "again": "a-brand-new-password"}
     for _ in range(5):
-        assert post(client, "/settings/keys/save", fields).status_code == 401
-    assert post(client, "/settings/keys/save", {**fields, "password": PASSWORD}).status_code == 429
-    assert not list(keys.iterdir())
+        assert post(client, "/settings/password", fields).status_code == 401
+    assert post(client, "/settings/password", {**fields, "password": PASSWORD}).status_code == 429
+
+
+def test_only_password_change_asks_for_the_console_password(console):
+    _, client, _, data = console
+    sign_in(client)
+    assert 'name=password' not in client.get("/settings/keys").text
+    assert 'name=password' in client.get("/settings/password").text
 
 
 def test_reload_forwards_admin_key_without_showing_it(console, monkeypatch):
@@ -193,17 +198,18 @@ def test_review_page_with_saved_discovery_data(console, monkeypatch):
     assert "codestral-embed" in client.get("/review?provider=mistral&kind=embedding").text
 
 
-def test_paid_approval_needs_password_and_a_queued_model(console):
+def test_paid_approval_needs_session_and_a_queued_model(console):
     _, client, _, data = console
     assert client.get("/approvals", follow_redirects=False).status_code == 303
     (data / "queue.json").write_text(json.dumps([{"key": "openrouter|v/m", "provider": "openrouter", "model": "v/m",
                                                   "input": 1.0, "output": 2.0, "context": 8000, "test_usd": 0.1}]))
     csrf = sign_in(client)
     assert "v/m" in client.get("/approvals").text
-    wrong = post(client, "/approvals", {"csrf": csrf, "m0": "openrouter|v/m", "password": "nope-nope-nope"})
-    assert wrong.status_code == 401 and not (data / "approvals.json").exists()
-    assert post(client, "/approvals", {"csrf": csrf, "m0": "other|thing", "password": PASSWORD}).status_code == 400
-    assert post(client, "/approvals", {"csrf": csrf, "m0": "openrouter|v/m", "password": PASSWORD}).status_code == 200
+    assert 'name=password' not in client.get("/approvals").text
+    assert post(client, "/approvals", {"csrf": "bad", "m0": "openrouter|v/m"}).status_code == 403
+    assert not (data / "approvals.json").exists()
+    assert post(client, "/approvals", {"csrf": csrf, "m0": "other|thing"}).status_code == 400
+    assert post(client, "/approvals", {"csrf": csrf, "m0": "openrouter|v/m"}).status_code == 200
     saved = data / "approvals.json"
     assert [a["key"] for a in json.loads(saved.read_text())] == ["openrouter|v/m"]
     assert stat.S_IMODE(saved.stat().st_mode) == 0o644
@@ -218,14 +224,14 @@ def test_policy_preview_apply_and_rollback(console, monkeypatch):
     body = client.get("/policy").text
     csrf = re.search(r'name=csrf value="([^"]+)', body)[1]
     fields = dict(csrf=csrf, action="warning", base="0", client="hermes", amount="2.50")
-    assert "USD 2.50" in post(client, "/policy/preview", fields).text
+    preview = post(client, "/policy/preview", fields).text
+    assert "USD 2.50" in preview and 'name=password' not in preview
     assert ui.operator_policy.current()[0] == 0
     assert post(client, "/policy/apply", dict(fields, csrf="bad")).status_code == 403
-    assert post(client, "/policy/apply", dict(fields, password=PASSWORD)).status_code == 303
+    assert post(client, "/policy/apply", fields).status_code == 303
     assert ui.operator_policy.current()[1]["warnings"] == {"hermes": 2.5}
-    assert post(client, "/policy/apply", dict(fields, password=PASSWORD)).status_code == 400
-    assert post(client, "/policy/apply", dict(csrf=csrf, action="rollback", base=1, restore=0,
-                                              password=PASSWORD)).status_code == 303
+    assert post(client, "/policy/apply", fields).status_code == 400
+    assert post(client, "/policy/apply", dict(csrf=csrf, action="rollback", base=1, restore=0)).status_code == 303
     assert ui.operator_policy.current()[1]["warnings"] == {}
 
 

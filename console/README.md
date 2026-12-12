@@ -7,7 +7,7 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
 ## Settings
 
 - **API keys**: saves `<provider>.key` (mode 600, uid 10001) in the router secrets directory.
-  Asks for the console password again. A saved key is never shown; the page lists length,
+  Needs only the signed-in session (CSRF and Origin checked). A saved key is never shown; the page lists length,
   fingerprint and change time. The replaced key is kept as `<provider>.key.prev` for one undo.
 - Only `keywriter` mounts the secrets read-write. The console reaches it over a Unix socket.
 - Applying a key needs the router admin key (typed, forwarded once, not stored) or a router restart.
@@ -53,8 +53,8 @@ run has not happened:
 3. Tests up to 12 new free models. One that scores chat 3 or better is added to
    `public-only-free` with `public_data_only` (gateway v0.14.0), so it never
    receives internal or sensitive requests.
-4. Lists paid models on the New models page. Ticked models (console password
-   required) are tested and added to `paid`, excluded from sensitive traffic.
+4. Lists paid models on the New models page. Ticked models (signed-in session
+   only) are tested and added to `paid`, excluded from sensitive traffic.
 
 It writes the live registry in place (backups in the `keeper-data` volume) and
 the gateway picks the change up within seconds. `src/registry.json` in this

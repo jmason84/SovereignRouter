@@ -174,6 +174,17 @@ def test_custom_provider_end_to_end_never_exposes_the_key(wizard):
     assert BASE not in requests.read_text() and KEY not in requests.read_text()  # the keeper looks the base up itself
 
 
+def test_wizard_changes_are_in_the_audit_log_without_the_key(wizard):
+    ui, client, keys, requests, calls, csrf = wizard
+    url, _ = open_models(client, csrf)
+    token = url.split("t=")[1]
+    post(client, "/providers/wizard/add", {"csrf": csrf, "t": token, "action": "allfree"})
+    rows = ui.db.execute("SELECT action,target,detail,ok FROM audit WHERE action LIKE 'key.%' OR action LIKE 'models.%'").fetchall()
+    assert {r[0] for r in rows} >= {"key.provider_add", "key.save", "models.wizard_queue"}
+    assert all(r[1] == "examplellm" and r[3] == 1 for r in rows) and KEY not in repr(rows)
+    assert "alpha-free" in next(r[2] for r in rows if r[0] == "models.wizard_queue")
+
+
 def test_review_cost_is_the_keepers_estimate(wizard):
     ui, client, keys, requests, calls, csrf = wizard
     url, _ = open_models(client, csrf)

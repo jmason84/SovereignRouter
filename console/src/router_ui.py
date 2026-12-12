@@ -3,6 +3,8 @@
 Reads the router inventory read-only. The one thing it can change on the router
 is a provider key, and only through the separate key writer (keywriter.py).
 """
+import asyncio
+import contextlib
 import hashlib
 import hmac
 import html
@@ -13,6 +15,8 @@ import secrets
 import socket
 import sqlite3
 import time
+from urllib.error import HTTPError, URLError
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -22,6 +26,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 
 import providers as provider_defs
 from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind, test_cost
+import auditlog
 
 os.umask(0o077)
 data = Path(os.environ.get("UI_DATA", "/data"))
@@ -33,6 +38,7 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT, created INT
 CREATE TABLE IF NOT EXISTS failures (at INTEGER);
 CREATE TABLE IF NOT EXISTS confirm_failures (at INTEGER);
 """)
+auditlog.setup(db)
 def digest(password, salt):
     return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024**2)
 
@@ -43,17 +49,69 @@ if not db.execute("SELECT 1 FROM account").fetchone():
     salt = os.urandom(16)
     db.execute("INSERT INTO account VALUES(1,?,?)", (salt, digest(password_file.read_text().strip(), salt)))
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+SAMPLE_EVERY=int(os.environ.get("METRICS_SAMPLE_SECONDS","300"))
+@contextlib.asynccontextmanager
+async def lifespan(_app):
+    """Keep a metrics reading every few minutes so the dashboard has history, even if nobody opens it."""
+    async def loop():
+        while True:
+            await asyncio.sleep(SAMPLE_EVERY)
+            try:
+                await asyncio.to_thread(sample_metrics,True)
+            except Exception:  # noqa: BLE001 - the sampler must keep running
+                pass
+    task=asyncio.create_task(loop()) if SAMPLE_EVERY>0 else None
+    try:
+        yield
+    finally:
+        if task:task.cancel()
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 origin = "https://router.launchcollective.org"
 cookie = "__Host-router"
 def page(title, content, status=200):
+    bar=strip=''
+    if content.startswith('<nav'):
+        bar,content=content.split('</nav>',1)
+        bar+='</nav>'
+        strip=status_strip()
     return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
-<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:1rem max(5vw,1rem);font-weight:700;letter-spacing:.02em}}header small{{margin-left:1rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,4vw,4rem)}}h1{{font-size:clamp(2rem,5vw,3.6rem);letter-spacing:-.045em;line-height:1.1;margin:0 0 1.3rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.3rem;padding:.4rem;border:1px solid var(--line);border-radius:.8rem;margin-bottom:2rem;background:var(--panel)}}nav a{{padding:.45rem .75rem;text-decoration:none;border-radius:.45rem;color:var(--soft)}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}@media(max-width:42rem){{nav{{flex-wrap:nowrap;overflow-x:auto}}nav a{{white-space:nowrap}}header small{{font-size:.8rem}}}}</style>
-<header>Sovereign Router<small>Launch Collective</small></header><main><h1>{title}</h1>{content}</main></html>""",status)
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.status{{display:flex;flex-wrap:wrap;gap:.3rem 1.4rem;padding:.4rem max(2vw,1rem);border-bottom:1px solid var(--line);background:#101b21;font-size:.85rem;color:var(--soft)}}.status b{{color:var(--text);font-weight:600}}.dot{{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:#888}}.dot.ok{{background:#6fdc9f}}.dot.bad{{background:#ff7a7a}}.dot.warn{{background:#ffd886}}nav .tools{{margin-left:auto}}.locked{{border:1px solid var(--line);border-left:4px solid var(--mint);border-radius:.5rem;padding:.8rem 1.2rem;background:var(--panel)}}.locked li{{margin:.3rem 0}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.alert{{border:1px solid #ff7a7a;border-left:4px solid #ff7a7a;border-radius:.5rem;padding:.8rem 1.2rem;margin:0 0 1rem;background:#2a1a1d}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}@media(max-width:60rem){{header{{position:static}}nav{{flex-wrap:nowrap;overflow-x:auto;width:100%;padding-bottom:.3rem}}.brand small{{font-size:.8rem}}}}</style>
+<header><div class=brand>Sovereign Router<small>Launch Collective</small></div>{bar}</header>{strip}<main><h1>{title}</h1>{content}</main></html>""",status)
+
+HEALTH={'at':0,'data':None}
+def fetch_health():
+    try:
+        with urllib.request.urlopen(os.environ.get('HEALTH_URL','http://192.168.0.166:6075/health'),timeout=2) as response:
+            HEALTH['data']=json.loads(response.read(1_000_000))
+    except (OSError,ValueError):
+        HEALTH['data']=None
+    HEALTH['at']=time.monotonic()
+
+def status_strip():
+    """Always-visible status (GUI-SPEC section 1), from the gateway /health. Shows nothing it cannot read."""
+    h=HEALTH['data']
+    if not h:
+        return '<div class=status role=status><span><i class="dot bad"></i><b>Gateway unreachable</b> from the console</span><span>Daily targets alert; they never block a request.</span></div>'
+    chain=h.get('alert_chain',{}) or {}
+    since=chain.get('seconds_since_poll')
+    chain_ok=chain.get('status')=='ok'
+    age='no poll yet' if since is None else (f'{int(since//60)} min ago' if since>=60 else f'{int(since)} s ago')
+    em=h.get('emergency_paid_lane_switch',{}) or {}
+    emergency='tripped' if em.get('tripped') else ('warning only' if em.get('warn_only') else ('armed' if em.get('enabled') else 'off'))
+    resting=(h.get('breaker',{}) or {}).get('resting_entries')
+    parts=[f'<span><i class="dot ok"></i><b>Gateway {escape(h.get("version","?"))}</b> {escape(h.get("status","ok"))}</span>',
+           f'<span><i class="dot {"ok" if chain_ok else "bad"}"></i>Alert chain: last poll <b>{age}</b>{"" if chain_ok else " (stale)"}</span>',
+           f'<span><i class="dot {"bad" if em.get("tripped") else "ok"}"></i>Emergency level: <b>{emergency}</b></span>',
+           f'<span>Routes: <b>{h.get("registry_models","?")}</b>'+(f', resting: <b>{resting}</b>' if resting is not None else '')+'</span>',
+           '<span>Daily targets alert; they never block a request.</span>']
+    return '<div class=status role=status>'+''.join(parts)+'</div>'
 
 @app.middleware("http")
 async def headers(req, call):
+    if req.url.path not in ('/login','/logout') and req.cookies.get(cookie) and time.monotonic()-HEALTH['at']>10 and session(req)[1]:
+        await asyncio.to_thread(fetch_health)
     resp = await call(req)
     resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
     return resp
@@ -79,7 +137,7 @@ async def form(req):
 
 @app.get("/login")
 def login_form():
-    return page("Sovereign Router",'<form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Sign in</button></form>')
+    return page("Sign in",'<div class=login><form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Sign in</button></form></div>')
 
 @app.post("/login")
 async def login(req:Request):
@@ -93,46 +151,116 @@ async def login(req:Request):
     salt,expected=db.execute("SELECT salt,digest FROM account").fetchone()
     if not hmac.compare_digest(digest(values.get("password",""),salt),expected) or values.get("username")!="jordan":
         db.execute("INSERT INTO failures VALUES(?)",(now,))
+        auditlog.record(db,"auth.sign_in_failed",detail="Wrong username or password",ok=False,actor="unknown")
         return page("Sign-in failed",'<a href="/login">Try again</a>',401)
     token=secrets.token_urlsafe(32)
     db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),secrets.token_urlsafe(32),now,now))
+    auditlog.record(db,"auth.sign_in")
     resp=RedirectResponse("/",303)
     resp.set_cookie(cookie,token,max_age=43200,secure=True,httponly=True,samesite="strict",path="/")
     return resp
+
+METRICS_URL_DEFAULT="http://192.168.0.166:9465/metrics"
+METRIC_LABELS={"sovereign_requests_today":"requests","sovereign_tokens_today":"tokens","sovereign_exporter_up":"up"}
+
+def read_metrics():
+    """One reading of the metrics exporter: {'ok':True,requests,tokens,up} or {'ok':False,'error':reason}.
+    The reason is written for the operator and never contains the address."""
+    try:
+        with urllib.request.urlopen(os.environ.get("METRICS_URL",METRICS_URL_DEFAULT),timeout=5) as response:
+            lines=response.read(4*1024*1024).decode().splitlines()
+    except HTTPError as exc:
+        return {"ok":False,"error":f"The metrics exporter answered with HTTP {exc.code}."}
+    except (TimeoutError,socket.timeout):
+        return {"ok":False,"error":"The metrics exporter did not answer within 5 seconds."}
+    except URLError as exc:
+        if isinstance(exc.reason,(TimeoutError,socket.timeout)):
+            return {"ok":False,"error":"The metrics exporter did not answer within 5 seconds."}
+        return {"ok":False,"error":"The console could not connect to the metrics exporter (connection refused or host unreachable)."}
+    except OSError:
+        return {"ok":False,"error":"The console could not connect to the metrics exporter (connection refused or host unreachable)."}
+    except ValueError:
+        return {"ok":False,"error":"The metrics exporter sent a reply that is not text."}
+    values={}
+    try:
+        for line in lines:
+            parts=line.rsplit(None,1)
+            if len(parts)!=2:
+                continue
+            name=parts[0].split("{",1)[0]
+            if name in METRIC_LABELS:
+                values[METRIC_LABELS[name]]=values.get(METRIC_LABELS[name],0)+float(parts[1])
+    except ValueError:
+        return {"ok":False,"error":"The metrics exporter sent numbers the console could not read."}
+    if "requests" not in values and "tokens" not in values:
+        return {"ok":False,"error":"The exporter answered but has no request or token counters."}
+    if values.get("up")==0:
+        return {"ok":False,"error":"The exporter reports that it is offline.","requests":values.get("requests"),"tokens":values.get("tokens"),"up":0}
+    return {"ok":True,**values}
+
+SAMPLE_GAP=60
+def sample_metrics(force=False):
+    """Read the exporter and keep the reading. At most one a minute unless forced."""
+    last=auditlog.last_sample(db)
+    if last and not force and time.time()-last[0]<SAMPLE_GAP:
+        return None
+    result=read_metrics()
+    auditlog.add_sample(db,result)
+    return result
+
+def count(value):
+    return "—" if value is None else f"{value:,.0f}"
+
+def metrics_panel(fresh):
+    """Cards plus history. When the exporter is down: a plain error, the last good reading and the history."""
+    now=time.time()
+    good=auditlog.last_sample(db,ok=True)
+    if fresh and fresh["ok"]:
+        cards=[("Requests today",count(fresh.get("requests")),"live"),("Tokens today",count(fresh.get("tokens")),"live"),
+               ("Metrics exporter","Online" if fresh.get("up",1)==1 else "Offline","live")]
+        top=""
+    else:
+        reason=(fresh or {}).get("error") or "The metrics source did not answer."
+        if good:
+            since=f"Showing the last good reading, taken {auditlog.ago(now-good[0])} ({when(good[0])})."
+            cards=[("Requests today",count(good[2]),"last good reading"),("Tokens today",count(good[3]),"last good reading"),("Metrics exporter","Not responding","now")]
+        else:
+            since="No reading has ever succeeded, so there is nothing to show yet."
+            cards=[("Requests today","—","no data"),("Tokens today","—","no data"),("Metrics exporter","Not responding","now")]
+        top=(f'<div class=alert role=alert><b>Metrics are unavailable.</b> {escape(reason)} {escape(since)} '
+             'Routing is not affected: the exporter only feeds this page and Grafana. '
+             'Check that the exporter is running on VM103 (port 9465) and that this console can reach it.</div>')
+    cells=''.join(f'<div><dt>{escape(t)}</dt><dd>{escape(v)}</dd><small>{escape(n)}</small></div>' for t,v,n in cards)
+    return top+'<dl class="metrics">'+cells+'</dl>'+history_panel()
+
+def history_panel():
+    days=auditlog.daily(db)
+    recent=auditlog.recent_samples(db)
+    if not days:
+        return '<h2>History</h2><p class=empty>No history yet. The console records the router counters every 5 minutes and each time this page loads, so a chart appears after the first readings.</p>'
+    peaks=[d["requests"] or 0 for d in days]
+    top=max(peaks) or 1
+    width=max(len(days),1)*28
+    bars=''.join(f'<rect x="{i*28+4}" y="{60-int(60*(d["requests"] or 0)/top)}" width="20" height="{int(60*(d["requests"] or 0)/top)}" fill="#a1e3c9"><title>{escape(d["day"])}: {count(d["requests"])} requests</title></rect>'
+                 for i,d in enumerate(reversed(days)))
+    chart=f'<svg role=img aria-label="Requests per day, oldest to newest" viewBox="0 0 {width} 64" width="{width}" height="64" style="max-width:100%">{bars}</svg>'
+    rows=[(d["day"],count(d["requests"]),count(d["tokens"]),d["checks"],d["failed"] or "none") for d in days]
+    checks=[(when(at),"Reading taken" if ok else "Failed",count(req) if ok else "—",count(tok) if ok else "—",err or "") for at,ok,req,tok,up,err in recent]
+    return ('<h2>History</h2><p>Highest "today" counter seen on each day (the console records readings, so a day with few readings may read low).</p>'
+            +chart+table(['Day','Requests','Tokens','Readings','Failed readings'],rows)
+            +'<h2>Recent readings</h2>'+table(['Time','Result','Requests today','Tokens today','Reason'],checks))
 
 @app.get("/")
 async def dashboard(req:Request):
     _,row=session(req)
     if not row:
         return RedirectResponse("/login",303)
-    import asyncio
-    def metrics():
-        with urllib.request.urlopen("http://192.168.0.166:9465/metrics", timeout=5) as response:
-            lines=response.read(4*1024*1024).decode().splitlines()
-        labels={"sovereign_requests_today":"Requests today","sovereign_tokens_today":"Tokens today","sovereign_exporter_up":"Exporter up"}
-        values={}
-        for line in lines:
-            parts=line.rsplit(None,1)
-            if len(parts)!=2:
-                continue
-            name=parts[0].split("{",1)[0]
-            if name in labels:
-                values[name]=values.get(name,0)+float(parts[1])
-        cards=[]
-        for name,label in labels.items():
-            value=values.get(name)
-            display="Unavailable" if value is None else f"{value:,.0f}"
-            if name=="sovereign_exporter_up":
-                label="Metrics exporter"
-                if value is not None:
-                    display="Online" if value==1 else "Offline"
-            cards.append(f"<div><dt>{label}</dt><dd>{display}</dd></div>")
-        return '<dl class="metrics">'+''.join(cards)+"</dl>"
-    try:
-        content=await asyncio.to_thread(metrics)
-    except (OSError, ValueError):
-        content="<p>Router metrics temporarily unavailable.</p>"
-    return page("Router dashboard",nav("/")+content+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
+    fresh=await asyncio.to_thread(sample_metrics)
+    if fresh is None:
+        last=auditlog.last_sample(db)
+        fresh={"ok":bool(last[1]),"requests":last[2],"tokens":last[3],"up":last[4],"error":last[5]} if last else None
+    content=metrics_panel(fresh)
+    return page("Dashboard",nav("/")+content+health_cards()+attention()+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
 
 @app.post("/logout")
 async def logout(req:Request):
@@ -146,8 +274,31 @@ async def logout(req:Request):
     return resp
 
 from collections import Counter
-from urllib.error import HTTPError, URLError
 import asyncio
+
+def health_cards():
+    h=HEALTH['data']
+    if not h:return ''
+    side=(h.get('classifier_sidecar') or {})
+    side=side.get('status',side.get('ok','unknown')) if isinstance(side,dict) else side
+    cards=[('Classifier sidecar',escape(str(side))),('Registered clients',str(len(h.get('clients',[])))),
+           ('Sensitivity detectors','log only' if h.get('sensitivity_log_only') else 'enforcing'),
+           ('Breaker','enforcing' if (h.get('breaker') or {}).get('enforced') else 'observing')]
+    return '<h2>Router health</h2><div class=cards>'+''.join(f'<div><span>{t}</span><b>{v}</b></div>' for t,v in cards)+'</div>'
+
+def attention():
+    """Cards for things that need the operator. Each card links to where to act."""
+    today=time.strftime('%Y-%m-%d')
+    try:models=inventory('registry')
+    except (OSError,ValueError,KeyError):models=[]
+    enabled=[m for m in models if m.get('enabled',True)]
+    stale=[m for m in enabled if m.get('verified_until') and m['verified_until']<today]
+    asked={a['key'] for a in keeper_file(APPROVALS,[])}
+    waiting=[c for c in keeper_file(KEEPER_DATA/'queue.json',[]) if c['key'] not in asked]
+    cards=[('/approvals',len(waiting),'Paid models awaiting approval','Review and approve them for testing.'),
+           ('/models',len(stale),'Routes past their verified-until date','These are skipped by routing until re-tested.'),
+           ('/models',f'{len(enabled)} of {len(models)}','Routes enabled','Browse every route and its price.')]
+    return '<h2>Needs attention</h2><div class=cards>'+''.join(f'<a href="{u}"><b>{n}</b>{t}<br><span>{d}</span></a>' for u,n,t,d in cards)+'</div>'
 
 def overview_actions():
     destinations = [
@@ -164,13 +315,28 @@ def nav(current=None):
         active = ' aria-current="page"' if url == current else ''
         return f'<a href="{url}"{active}>{label}</a>'
 
-    return '<nav aria-label="Main">'+''.join(link(url,label) for url,label in [('/','Overview'),('/providers','Providers'),('/review','Route review'),('/approvals','New models'),('/models','Models'),('/pricing','Pricing'),('/policy','Policy'),('/clients','Clients'),('/observability','Observability'),('/settings','Settings')])+'</nav>'
+    primary=[('/','Dashboard'),('/providers','Providers'),('/models','Models'),('/clients','Clients'),('/policy','Rules'),('/observability','Observability'),('/changes','Changes'),('/backup','Backup'),('/settings','Settings')]
+    tools=[('/review','Route review'),('/approvals','Awaiting approval'),('/pricing','Pricing'),('/capabilities','Capabilities')]
+    return ('<nav aria-label="Main"><div class=g>'+''.join(link(u,l) for u,l in primary)+'</div>'
+            '<div class="g tools"><span>Tools</span>'+''.join(link(u,l) for u,l in tools)+'</div></nav>')
 
 def escape(value):
     return html.escape(str(value),quote=True)
 
-def table(headers,rows):
+def table(headers,rows,empty='Nothing to show yet.'):
+    if not rows:return f'<p class=empty>{escape(empty)}</p>'
     return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
+
+PER_PAGE=50
+def paged(rows,p,params):
+    """Return (rows for page p, pager html). params are the other query values to keep."""
+    pages=max(1,-(-len(rows)//PER_PAGE))
+    p=min(max(p,1),pages)
+    keep=''.join(f'&{k}={html.escape(urllib.parse.quote(str(v)),quote=True)}' for k,v in params.items() if v not in ('',None))
+    prev=f'<a href="?p={p-1}{keep}">Previous</a>' if p>1 else ''
+    nxt=f'<a href="?p={p+1}{keep}">Next</a>' if p<pages else ''
+    pager=f'<div class=pager>{prev}<span>Page {p} of {pages}</span>{nxt}</div>' if pages>1 else ''
+    return rows[(p-1)*PER_PAGE:p*PER_PAGE],pager
 
 def inventory(name):
     if name=='clients':
@@ -227,7 +393,7 @@ async def providers(req:Request):
     catalog=await catalog_data()
     rows=[(k,len(catalog[k]["models"]) if k in catalog and "models" in catalog[k] else "Unknown",counts[k],enabled[k],', '.join(sorted({str(m.get('lane','')) for m in models if m['provider']==k}))) for k in sorted(counts)]
     options=''.join(f'<option>{k}</option>' for k in sorted(endpoints))
-    probe=f"""<h2>Check a provider connection</h2><form method=post action="/providers/probe">
+    probe=f"""<h2>Check a provider connection</h2><form class=filters method=post action="/providers/probe">
     <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
     <label>Provider API key<input required type=password name=key autocomplete=off></label>
     <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
@@ -264,13 +430,55 @@ async def probe(req:Request):
     return page('Provider check',nav()+content)
 
 @app.get('/models')
-async def models(req:Request,q:str='',provider:str=''):
+async def models(req:Request,q:str='',provider:str='',p:int=1):
     if not private(req):return signin()
     entries=inventory('registry')
     options='<option value="">All providers</option>'+''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in entries}))
-    controls=f'<form><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
+    controls=f'<form class=filters><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
     rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
-    return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
+    total=len(rows)
+    rows,pager=paged(rows,p,{'q':q,'provider':provider})
+    return page('Models',nav('/models')+controls+f'<p>{total} matching routes</p>'+pager+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows)+pager)
+
+def planned(title,current,spec,links):
+    return page(title,nav('/'+links)+f'<p class=empty>Planned. {spec}</p><h2>What exists today</h2>{current}')
+
+@app.get('/changes')
+async def changes_screen(req:Request,kind:str='all',p:int=1):
+    if not private(req):return signin()
+    kind=kind if kind in auditlog.KINDS else 'all'
+    total,_=auditlog.entries(db,kind,limit=0)
+    pages=max(1,-(-total//PER_PAGE))
+    p=min(max(p,1),pages)
+    _,found=auditlog.entries(db,kind,PER_PAGE,(p-1)*PER_PAGE)
+    rows=[(when(at),actor,action,target or '—',detail or '—','Done' if ok else 'Failed') for at,actor,action,target,detail,ok in found]
+    names={'all':'Everything','clients':'Clients and keys given to them','keys':'Provider API keys','rules':'Rules and cost warnings','models':'Model approvals','security':'Sign-ins and password'}
+    options=''.join(f'<option value="{k}"{" selected" if k==kind else ""}>{escape(v)}</option>' for k,v in names.items())
+    filt=f'<form method=get class=filters><label>Show<select name=kind>{options}</select></label><button>Filter</button></form>'
+    keep=f'&kind={kind}' if kind!='all' else ''
+    prev=f'<a href="?p={p-1}{keep}">Previous</a>' if p>1 else ''
+    nxt=f'<a href="?p={p+1}{keep}">Next</a>' if p<pages else ''
+    pager=f'<div class=pager>{prev}<span>Page {p} of {pages}</span>{nxt}</div>' if pages>1 else ''
+    intro=('<p>Every change made in this console, newest first: who, what and when. Failed attempts are listed too. '
+           'No keys, passwords or admin keys are ever stored here, only names, fingerprints and short descriptions. '
+           'Changes made on the router itself (outside the console) and before this log existed are not included; the revision lists below cover rules.</p>')
+    log=f'<h2>Audit log</h2><p>{total} entries.</p>'+filt+table(['When','Who','Action','What','Detail','Result'],rows,'No changes recorded yet. The next change made here will appear in this list.')+pager
+    try:revisions=[(f'Revision {i}',str(changed or 'before timestamps')) for i,changed in operator_policy.history()]
+    except (OSError,ValueError,sqlite3.Error):revisions=None
+    rev='<h2>Rule and cost-warning revisions</h2>'+(
+        table(['Revision','Made (UTC)'],revisions,'No revisions yet.')+'<p>Preview and restore on <a href=/policy>Rules</a>.</p>' if revisions is not None
+        else '<p class=empty>The policy store could not be read just now.</p>')
+    return page('Changes',nav('/changes')+intro+log+rev)
+
+@app.get('/backup')
+async def backup_screen(req:Request):
+    if not private(req):return signin()
+    return planned('Backup','<ul><li>The model keeper keeps registry backups in its own data volume.</li><li>Console sign-in data lives in the console-data volume.</li></ul>','Export and import of state, config and checksums (GUI-SPEC section 9) are not built yet. Secrets will be excluded by default.','backup')
+
+@app.get('/capabilities')
+async def capabilities_screen(req:Request):
+    if not private(req):return signin()
+    return planned('Capabilities','<ul><li>Chat routing, tool-aware routing and task quality scores are live on <a href=/models>Models</a> and <a href=/pricing>Pricing</a>.</li></ul>','Routing by task and modality (OCR, speech, vision, embeddings, media jobs) is the backlog roadmap in Issue 40. Nothing here is enabled or authorised.','capabilities')
 
 @app.get('/observability')
 async def observability(req:Request):
@@ -446,7 +654,9 @@ async def change_key(req,operation):
     if operation=='save':message['key']=fields.get('key','').strip()
     result=await asyncio.to_thread(keywriter,message)
     back='<p><a href=/settings/keys>Back to API keys</a></p>'
+    label=f'key.{operation}'
     if not result.get('ok'):
+        auditlog.record(db,label,provider,problem(result),ok=False)
         return page('Not saved',nav()+f'<p>{problem(result)}</p>'+back,400)
     if result.get('unchanged'):
         text=f'{escape(provider)} already has that key. Nothing changed.'
@@ -455,6 +665,8 @@ async def change_key(req,operation):
         text=f'{verb} {escape(provider)} (fingerprint {escape(result["key"].get("fingerprint","—"))}).'
     admin=fields.get('admin_key','').strip()
     applied=await apply_now(admin) if admin else 'It takes effect at the next router reload or restart.'
+    # Provider name and fingerprint only: never the key itself.
+    auditlog.record(db,label,provider,('No change (same key). ' if result.get('unchanged') else '')+f'Fingerprint {result["key"].get("fingerprint","—")}. '+('Router reloaded.' if applied.startswith('The router reloaded') else 'Not yet applied to the router.'))
     return page('API keys',nav()+f'<p>{text}</p><p>{applied}</p>'+back)
 
 @app.post('/settings/keys/save')
@@ -470,6 +682,8 @@ async def reload_keys(req:Request):
     signed=await signed_form(req)
     if not isinstance(signed,tuple):return signed
     text=await apply_now(signed[2].get('admin_key','').strip())
+    done=text.startswith('The router reloaded')
+    auditlog.record(db,'key.reload','router','Router reloaded.' if done else 'Reload did not complete.',ok=done)
     return page('API keys',nav()+f'<p>{text}</p><p><a href=/settings/keys>Back to API keys</a></p>')
 
 @app.get('/settings/password')
@@ -496,6 +710,7 @@ async def change_password(req:Request):
     db.execute("UPDATE account SET salt=?,digest=? WHERE id=1",(salt,digest(new,salt)))
     db.execute("DELETE FROM sessions WHERE id<>?",(session_id,))
     (data/'initial-password').unlink(missing_ok=True)
+    auditlog.record(db,'auth.password_change','console','Console password changed; other sessions signed out.')
     return page('Console password',nav()+'<p>Password changed. Other sessions were signed out.</p>')
 
 # ---------------------------------------------------------------- pricing
@@ -514,7 +729,7 @@ def money(value):
     return f'${value:.4f}' if value>=0.01 else f'${value:.6f}'
 
 @app.get('/pricing')
-async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int=4000,output_tokens:int=1000,cached_tokens:int=0,requests:int=1000):
+async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int=4000,output_tokens:int=1000,cached_tokens:int=0,requests:int=1000,p:int=1):
     if not private(req):return signin()
     if category not in CATEGORIES:category='code'
     minimum=min(max(minimum,1),5)
@@ -537,13 +752,15 @@ async def pricing(req:Request,category:str='code',minimum:int=3,input_tokens:int
         free=next((r for r in found if r[0]==0),None)
         paid=next((r for r in found if r[0]>0),None)
         picks=[]
-        if free:picks.append(f'Best free: <strong>{escape(free[2])}</strong> (score {-free[1]})')
-        if paid:picks.append(f'Cheapest paid: <strong>{escape(paid[2])}</strong>, {money(paid[0]*requests)} for {requests:,} requests (score {-paid[1]})')
-        summary=''.join(f'<p>{line}</p>' for line in picks)
+        if free:picks.append(f'<div><span>Best free</span><b>{escape(free[2])}</b><span>Score {-free[1]}</span></div>')
+        if paid:picks.append(f'<div><span>Cheapest paid</span><b>{escape(paid[2])}</b><span>{money(paid[0]*requests)} for {requests:,} requests, score {-paid[1]}</span></div>')
+        summary='<div class=cards>'+''.join(picks)+'</div>'
     else:
-        summary='<p>No enabled route meets those settings.</p>'
+        summary='<p class=empty>No enabled route meets those settings.</p>'
+    total=len(rows)
+    rows,pager=paged(rows,p,{'category':category,'minimum':minimum,'input_tokens':input_tokens,'output_tokens':output_tokens,'cached_tokens':cached_tokens,'requests':requests})
     caveat='<p><small>Token prices only, from the registry. Free routes also have provider rate limits. Only tooling and long-context scores have tests behind them so far.</small></p>'
-    return page('Pricing',nav('/pricing')+f'<form><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows))
+    return page('Pricing',nav('/pricing')+f'<form class=filters><label>Task type <select name=category>{options}</select></label>{inputs}<button>Calculate</button></form>'+summary+caveat+f'<p>{total} matching routes</p>'+pager+table(['Route','Lane','Score','Per request',f'{requests:,} requests','Price confidence','Price checked','Valid until'],rows)+pager)
 
 # ---------------------------------------------------------------- new models
 # The keeper (keeper.py) does the scanning, testing and registry writes. The
@@ -610,12 +827,18 @@ async def approve_models(req:Request):
     temporary.write_text(json.dumps(kept+[{'key':k,'at':now} for k in chosen]))
     temporary.chmod(0o644)  # the keeper runs as another user and only reads
     os.replace(temporary,APPROVALS)
+    auditlog.record(db,'models.approve',f'{len(chosen)} paid models',', '.join(chosen[:10])+(' and more' if len(chosen)>10 else ''))
     return page('Approved',nav()+f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'+back)
 
 # The policy volume contains owner policy only. Client credentials stay in inventory.
 import operator_policy
 from decimal import Decimal, InvalidOperation
 
+
+LOCKED = """<h2>Locked constraints</h2><ul class=locked>
+<li>Sensitive traffic only reaches providers cleared for it. No rule or pin changes that.</li>
+<li>A pin never serves a disabled model, and never carries sensitive traffic to an uncleared provider (that request is refused, not rerouted).</li>
+<li>Daily amounts here are warnings. The router never refuses a request for budget reasons.</li></ul>"""
 
 def policy_options(values):
     return ''.join(f'<option>{escape(value)}</option>' for value in values)
@@ -631,13 +854,15 @@ def policy_screen(req: Request):
     models = policy_options(sorted(m['id'] for m in inventory('registry') if m.get('enabled', True)))
     token = hidden(row[0]) + f'<input type=hidden name=base value="{version}">'
     client_field = f'<label>Client<select name=client>{clients}</select></label>'
-    common = f'<form method=post action=/policy/preview>{token}'
+    common = f'<form method=post class=filters action=/policy/preview>{token}'
     rules = table(['Priority', 'Client', 'Task', 'Preferred eligible model'],
-                  [(i, r['client'], r['task'], r['model']) for i,r in enumerate(active['rules'],1)])
-    warnings = table(['Client', 'Daily warning (USD)'], sorted(active['warnings'].items()))
-    content = f"""<p>Active revision {version}</p><h2>Cost warnings</h2>{warnings}
+                  [(i, r['client'], r['task'], r['model']) for i,r in enumerate(active['rules'],1)],
+                  empty='No routing rules yet. Routing follows the default cost and quality order.')
+    warnings = table(['Client', 'Daily warning (USD)'], sorted(active['warnings'].items()),
+                     empty='No cost warnings set yet. Warnings alert you; they never block a request.')
+    content = f"""<p>Active revision {version} <small>(each saved change creates a new revision you can restore)</small></p><h2>Cost warnings</h2>{warnings}
 {common}<input type=hidden name=action value=warning>{client_field}
-<label>Daily spend warning in USD<input name=amount type=number min=0.01 step=0.01 required></label>
+<label>Daily spend warning in USD (alert only)<input name=amount type=number min=0.01 step=0.01 required></label>
 <button>Preview warning</button></form><h2>Routing rules</h2>{rules}
 <p>New rules take first priority. Preferences apply to eligible models within the selected lane and quality floor. Explicit pins and sticky sessions retain precedence.</p>
 {common}<input type=hidden name=action value=rule>{client_field}
@@ -648,7 +873,7 @@ def policy_screen(req: Request):
         content += f"""{common}<input type=hidden name=action value=rollback>
 <label>Restore revision<input type=number min=0 max={version-1} name=restore required></label>
 <button>Preview rollback</button></form>"""
-    return page('Policy', nav('/policy') + content)
+    return page('Rules', nav('/policy') + LOCKED + content)
 
 
 def proposed_policy(fields):
@@ -690,6 +915,8 @@ async def policy_change(req: Request, operation: str):
         base, policy, restore, summary = proposed_policy(fields)
         if operation == 'apply':
             operator_policy.commit(base, policy, restore)
+            auditlog.record(db, 'policy.rollback' if restore is not None else f'policy.{fields["action"]}',
+                            f'revision {base+1}', summary)
             return RedirectResponse('/policy',303)
         if operation not in ('preview','test'):
             raise ValueError('Unknown action.')
@@ -797,7 +1024,7 @@ async def clients_screen(req:Request):
         return page('Clients',nav('/clients')+'<p>The client service is not running, so clients are read-only.</p>'+table(['Client','Lanes','Daily target USD (alert only)','Premium','Status','Key'],rows))
     rows=''.join(f'<tr><td><a href="/clients/{escape(c["id"])}">{escape(c["id"])}</a></td><td>{escape(", ".join(c["lanes"]))}</td><td>{escape(c["daily_target_usd"])}</td><td>{"Yes" if c["premium_allowed"] else "No"}</td><td>{"Disabled" if c["disabled"] else "Active"}</td><td>{escape(c["fingerprint"])}</td></tr>' for c in result['clients'])
     grid='<div class=scroll><table><thead><tr><th>Client</th><th>Lanes</th><th>Daily target USD (alert only)</th><th>Premium</th><th>Status</th><th>Key fingerprint</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
-    return page('Clients',nav('/clients')+'<p><a href=/clients/new>Add a client</a> · <a href=/policy>Manage cost warnings and routing rules</a></p>'+grid)
+    return page('Clients',nav('/clients')+'<p><a href=/clients/new>Add a client</a> · <a href=/policy>Manage cost warnings and routing rules</a></p><p>Daily targets and cost warnings are USD per day and only raise alerts. Neither blocks a request.</p>'+grid)
 
 @app.get('/clients/new')
 async def client_new(req:Request):
@@ -824,8 +1051,13 @@ async def client_create(req:Request):
     signed=await signed_form(req)
     if not isinstance(signed,tuple):return signed
     f=signed[2]
-    reply=await asyncio.to_thread(clientwriter,{'op':'create','id':f.get('id','').strip(),**policy_fields(f),'admin_key':f.get('admin_key','').strip()})
-    if not reply.get('ok'):return client_problem(reply.get('error'),back='/clients/new')
+    fields=policy_fields(f)
+    reply=await asyncio.to_thread(clientwriter,{'op':'create','id':f.get('id','').strip(),**fields,'admin_key':f.get('admin_key','').strip()})
+    note=f'Lanes {", ".join(fields["lanes"]) or "none"}; premium {"yes" if fields["premium_allowed"] else "no"}; daily target USD {fields["daily_target_usd"]}'
+    if not reply.get('ok'):
+        auditlog.record(db,'client.create',f.get('id','').strip(),CLIENT_PROBLEMS.get(reply.get('error'),'Not created.'),ok=False)
+        return client_problem(reply.get('error'),back='/clients/new')
+    auditlog.record(db,'client.create',reply['client']['id'],note+'. '+('Router reloaded.' if reply['reload'].get('applied') else 'Not yet applied to the router.'))
     return key_page('New client key',reply['client']['id'],reply['key'],reply['reload'])
 
 def activity_block(client_id,csrf,activity):
@@ -866,7 +1098,16 @@ async def client_action(req,client_id,operation):
     message={'op':operation,'id':client_id,'admin_key':f.get('admin_key','').strip()}
     if operation=='rotate':message['overlap_minutes']=f.get('overlap_minutes','0').strip() or '0'
     if operation=='delete':message['confirm']=f.get('confirm','').strip()
-    return message,await asyncio.to_thread(clientwriter,message)
+    reply=await asyncio.to_thread(clientwriter,message)
+    if operation in ('rotate','disable','enable','delete'):
+        # What changed, never the key or the admin key.
+        if reply.get('ok'):
+            detail=('Old key kept for '+message['overlap_minutes']+' min. ' if operation=='rotate' and message['overlap_minutes']!='0' else '')
+            detail+='Router reloaded.' if (reply.get('reload') or {}).get('applied') else 'Not yet applied to the router.'
+        else:
+            detail=CLIENT_PROBLEMS.get(reply.get('error'),'Not changed.')
+        auditlog.record(db,f'client.{operation}',client_id,detail,ok=bool(reply.get('ok')))
+    return message,reply
 
 @app.post('/clients/{client_id}/rotate')
 async def client_rotate(req:Request,client_id:str):
@@ -1019,9 +1260,15 @@ async def wizard_probe(req:Request):
         return wizard_fail('Connection failed, or the provider did not return an OpenAI-style model list. Nothing was saved.',502)
     if custom:
         added=await asyncio.to_thread(keywriter,{'op':'provider_add','name':name,'base_url':base,'label':name})
-        if not added.get('ok'):return wizard_fail(problem(added))
+        if not added.get('ok'):
+            auditlog.record(db,'key.provider_add',name,problem(added),ok=False)
+            return wizard_fail(problem(added))
+        auditlog.record(db,'key.provider_add',name,'Custom provider defined: '+base)
     saved=await asyncio.to_thread(keywriter,{'op':'save','provider':name,'key':key})
-    if not saved.get('ok'):return wizard_fail(problem(saved),500)
+    if not saved.get('ok'):
+        auditlog.record(db,'key.save',name,problem(saved),ok=False)
+        return wizard_fail(problem(saved),500)
+    auditlog.record(db,'key.save',name,('No change (same key). ' if saved.get('unchanged') else '')+f'Fingerprint {saved["key"].get("fingerprint","—")}. Saved through the provider wizard.')
     admin=fields.get('admin_key','').strip()
     applied=await apply_now(admin) if admin else 'The new key takes effect at the next router reload or restart.'
     token=wizard_store(sid,{'provider':name,'models':models,'note':f'Key {"unchanged" if saved.get("unchanged") else "saved"} (fingerprint {saved["key"].get("fingerprint","—")}). {applied}'})
@@ -1134,5 +1381,6 @@ async def wizard_add(req:Request):
     temporary.write_text(json.dumps(queued))
     temporary.chmod(0o644)  # the keeper runs as another user and only reads
     os.replace(temporary,WIZARD_REQUESTS)
+    auditlog.record(db,'models.wizard_queue',entry['provider'],f'{len(rows)} models queued for testing: '+', '.join(r['model'] for r in rows[:8])+(' and more' if len(rows)>8 else ''))
     wizard_sessions.pop(context[2].get('t',''),None)
     return page('Queued',nav('/providers')+f'<p>{len(rows)} models queued for {escape(entry["provider"])}. Testing starts within a minute; progress shows under "Last wizard run" on <a href=/providers/wizard>Add a provider</a>. Passing models are switched on automatically.</p>')

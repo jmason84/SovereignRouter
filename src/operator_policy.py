@@ -23,6 +23,15 @@ def current():
     return (row[0], json.loads(row[1])) if row else (0, {"warnings": {}, "rules": []})
 
 
+def history(limit=20):
+    """Newest first: (revision, time it was made). Read only; bodies are not returned."""
+    target = path()
+    if not target.is_file():
+        return []
+    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT id, changed FROM revisions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
 def effective():
     """A policy-store outage must not interrupt inference or bypass gateway eligibility."""
     try:

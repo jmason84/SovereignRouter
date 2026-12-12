@@ -8,6 +8,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -264,12 +265,6 @@ async def models(req:Request,q:str='',provider:str=''):
     controls=f'<form><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
     rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
     return page('Models',nav('/models')+controls+f'<p>{len(rows)} matching routes</p>'+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows))
-
-@app.get('/clients')
-async def clients_screen(req:Request):
-    if not private(req):return signin()
-    rows=[(c['id'],', '.join(c.get('lanes',[])),c.get('daily_target_usd','—'),'Yes' if c.get('premium_allowed') else 'No',', '.join(c.get('sensitive_cleared_providers',[])) or 'None') for c in inventory('clients')]
-    return page('Clients',nav('/clients')+'<p><a href=/policy>Manage cost warnings and routing rules</a></p>'+table(['Client','Lanes','Daily target USD (alert only)','Premium','Sensitive-cleared providers'],rows))
 
 @app.get('/observability')
 async def observability(req:Request):
@@ -719,3 +714,204 @@ async def policy_change(req: Request, operation: str):
     except (KeyError, ValueError, InvalidOperation, OSError, sqlite3.Error) as exc:
         detail = str(exc) if type(exc) is ValueError else 'Check the submitted fields, policy volume and gateway availability.'
         return page('Policy change failed', nav('/policy') + f'<p>{escape(detail)}</p>', 400)
+
+
+# ---------------------------------------------------------------- clients
+CLIENT_SOCKET=os.environ.get('CLIENT_SOCKET','/run/clientwriter/clients.sock')
+ROUTER_URL=os.environ.get('ROUTER_PUBLIC_URL','http://192.168.0.166:6075/v1').rstrip('/')
+LANE_CHOICES=('private-free','public-only-free','paid','premium')
+LANE_HELP={'private-free':'no-training providers','public-only-free':'free tiers, never sensitive data','paid':'pay-as-you-go','premium':'strongest models'}
+CLIENT_PROBLEMS={
+    'invalid_id':'Client id: 2 to 32 characters, lower-case letters, digits, - or _, starting with a letter or digit.',
+    'id_taken':'A client with that id already exists.',
+    'invalid_lanes':'Choose at least one lane.',
+    'invalid_daily_target':'Daily target must be a number from 0 to 10000.',
+    'invalid_providers':'Unknown provider in the sensitive-cleared list.',
+    'invalid_overlap':'Overlap must be 0 to 10080 minutes.',
+    'unknown_client':'No such client.',
+    'confirmation_mismatch':'Type the client id exactly to confirm deletion.',
+    'admin_key_needed':'Enter the router admin key.',
+    'admin_key_rejected':'The router rejected the admin key.',
+    'router_unreachable':'The router could not be reached.',
+    'writer_unavailable':'The client service is not running.',
+    'storage_error':'The client file could not be written.',
+}
+
+def clientwriter(message):
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(25)
+            client.connect(CLIENT_SOCKET)
+            client.sendall(json.dumps(message).encode()+b'\n')
+            with client.makefile('rb') as reply:
+                return json.loads(reply.readline(500_000))
+    except (OSError,ValueError):
+        return {'ok':False,'error':'writer_unavailable'}
+
+def client_problem(code,status=400,back='/clients'):
+    text=CLIENT_PROBLEMS.get(code,'The change was not made.')
+    return page('Clients',nav('/clients')+f'<p>{escape(text)}</p><p><a href="{back}">Back</a></p>',status)
+
+def when(ts):
+    return time.strftime('%Y-%m-%d %H:%M',time.localtime(ts)) if ts else 'Never'
+
+def reload_note(reload):
+    if reload.get('applied'):return 'The router has reloaded and the change is live.'
+    reason=reload.get('reason')
+    if reason=='admin_key_needed':return 'Saved. It takes effect when the router reloads (API keys page, Apply saved keys).'
+    return 'Saved, but the router did not reload: '+CLIENT_PROBLEMS.get(reason,'try Apply saved keys.')
+
+def lane_boxes(selected=()):
+    return ''.join(f'<label><input type=checkbox name="lane_{l}" value=1 {"checked" if l in selected else ""}> {l} <small>({LANE_HELP[l]})</small></label>' for l in LANE_CHOICES)
+
+def policy_fields(fields):
+    return {'lanes':[l for l in LANE_CHOICES if fields.get('lane_'+l)],
+            'premium_allowed':bool(fields.get('premium_allowed')),
+            'daily_target_usd':fields.get('daily_target_usd','').strip(),
+            'sensitive_cleared_providers':[p for p in re.split(r'[\s,]+',fields.get('cleared','').strip()) if p]}
+
+def snippets(client_id,key):
+    base=ROUTER_URL
+    blocks=[
+     ('Settings to paste (any OpenAI-compatible client)',f'Base URL: {base}\nAPI key:  {key}\nModel:    auto'),
+     ('Environment variables',f'OPENAI_BASE_URL={base}\nOPENAI_API_KEY={key}'),
+     ('curl',f"curl {base}/chat/completions \\\n  -H 'Authorization: Bearer {key}' \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"model\":\"auto\",\"messages\":[{{\"role\":\"user\",\"content\":\"Say hello\"}}]}}'"),
+     ('Python (openai SDK)',f'from openai import OpenAI\nclient = OpenAI(base_url="{base}", api_key="{key}")\nprint(client.chat.completions.create(model="auto", messages=[{{"role": "user", "content": "Say hello"}}]))'),
+     ('n8n, OpenClaw, Hermes, TwentyCRM',f'Use each tool\'s OpenAI-compatible provider setting:\n  Base URL: {base}\n  API key:  {key}\n  Model:    auto  (or cheap, strong, premium, code, long)'),
+    ]
+    return ''.join(f'<h3>{escape(t)}</h3><textarea readonly rows={min(9,body.count(chr(10))+2)} cols=80 style="width:100%;font-family:monospace;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:.4rem;padding:.6rem">{escape(body)}</textarea>' for t,body in blocks)
+
+def key_page(title,client_id,key,reload):
+    warning='<p><strong>Copy this key now. It is shown once and cannot be recovered; the router keeps only a hash.</strong> Click in a box and press Ctrl+A, then Ctrl+C. If you lose it, rotate the key.</p>'
+    return page(title,nav('/clients')+warning+f'<h2>Key for {escape(client_id)}</h2>'+snippets(client_id,key)+f'<p>{escape(reload_note(reload))}</p><p><a href="/clients/{escape(client_id)}">Open client</a></p>')
+
+@app.get('/clients')
+async def clients_screen(req:Request):
+    if not private(req):return signin()
+    result=await asyncio.to_thread(clientwriter,{'op':'list'})
+    if not result.get('ok'):
+        # Fall back to the read-only inventory so the page still works.
+        rows=[(c['id'],', '.join(c.get('lanes',[])),c.get('daily_target_usd','—'),'Yes' if c.get('premium_allowed') else 'No','—','—') for c in inventory('clients')]
+        return page('Clients',nav('/clients')+'<p>The client service is not running, so clients are read-only.</p>'+table(['Client','Lanes','Daily target USD (alert only)','Premium','Status','Key'],rows))
+    rows=''.join(f'<tr><td><a href="/clients/{escape(c["id"])}">{escape(c["id"])}</a></td><td>{escape(", ".join(c["lanes"]))}</td><td>{escape(c["daily_target_usd"])}</td><td>{"Yes" if c["premium_allowed"] else "No"}</td><td>{"Disabled" if c["disabled"] else "Active"}</td><td>{escape(c["fingerprint"])}</td></tr>' for c in result['clients'])
+    grid='<div class=scroll><table><thead><tr><th>Client</th><th>Lanes</th><th>Daily target USD (alert only)</th><th>Premium</th><th>Status</th><th>Key fingerprint</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+    return page('Clients',nav('/clients')+'<p><a href=/clients/new>Add a client</a> · <a href=/policy>Manage cost warnings and routing rules</a></p>'+grid)
+
+@app.get('/clients/new')
+async def client_new(req:Request):
+    row=private(req)
+    if not row:return signin()
+    providers=', '.join(keywriter_providers())
+    form_html=f"""<form method=post action=/clients/create>{hidden(row[0])}
+    <label>Client id<input name=id required pattern="[a-z0-9][a-z0-9_-]{{1,31}}" autocomplete=off></label>
+    <fieldset><legend>Lanes</legend>{lane_boxes(('private-free','paid'))}</fieldset>
+    <label><input type=checkbox name=premium_allowed value=1> Premium allowed</label>
+    <label>Daily target USD (steers and alerts, never blocks)<input name=daily_target_usd value=1.00 inputmode=decimal required></label>
+    <label>Providers cleared for this client's sensitive prompts (default none)<input name=cleared autocomplete=off placeholder="none"></label>
+    <p><small>Known providers: {escape(providers)}</small></p>
+    <label>Router admin key (optional, makes the client live right away){ADMIN_FIELD}</label>
+    <button>Create client and show key</button></form>"""
+    return page('Add a client',nav('/clients')+form_html)
+
+def keywriter_providers():
+    import keywriter as kw
+    return kw.PROVIDERS
+
+@app.post('/clients/create')
+async def client_create(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    f=signed[2]
+    reply=await asyncio.to_thread(clientwriter,{'op':'create','id':f.get('id','').strip(),**policy_fields(f),'admin_key':f.get('admin_key','').strip()})
+    if not reply.get('ok'):return client_problem(reply.get('error'),back='/clients/new')
+    return key_page('New client key',reply['client']['id'],reply['key'],reply['reload'])
+
+def activity_block(client_id,csrf,activity):
+    if activity and client_id in activity:
+        a=activity[client_id]
+        body=f'<p>Last request: {escape(when(a.get("last_used_at")))}. Spent today: ${a.get("spent_today_usd",0):.4f} of ${a.get("daily_target_usd",0):.2f} target.</p>'
+    else:
+        body=''
+    return body+f"""<form method=post action=/clients/{escape(client_id)}/activity>{hidden(csrf)}
+    <label>Router admin key{ADMIN_FIELD.replace('>',' required>')}</label><button>Show last used and spend</button></form>"""
+
+@app.get('/clients/{client_id}')
+async def client_detail(req:Request,client_id:str):
+    row=private(req)
+    if not row:return signin()
+    result=await asyncio.to_thread(clientwriter,{'op':'list'})
+    client=next((c for c in result.get('clients',[]) if c['id']==client_id),None)
+    if client is None:return client_problem('unknown_client',404)
+    # Works without typing a key only when the operator gave the writer an admin key file.
+    act=await asyncio.to_thread(clientwriter,{'op':'activity'})
+    csrf=hidden(row[0]); cid=escape(client_id)
+    summary=table(['Lanes','Premium','Daily target USD','Sensitive-cleared','Status','Key fingerprint','Created','Last rotated'],[(', '.join(client['lanes']),'Yes' if client['premium_allowed'] else 'No',client['daily_target_usd'],', '.join(client['sensitive_cleared_providers']) or 'None','Disabled' if client['disabled'] else 'Active',client['fingerprint'],when(client['created_at']) if client['created_at'] else '—',when(client['rotated_at']) if client['rotated_at'] else 'Never')])
+    if client['overlap_until']:summary+=f'<p>The previous key still works until {escape(when(client["overlap_until"]))}.</p>'
+    admin_optional=f'<label>Router admin key (optional, applies right away){ADMIN_FIELD}</label>'
+    rotate=f"""<h2>Rotate key</h2><form method=post action=/clients/{cid}/rotate>{csrf}
+    <label>Keep the old key working for (minutes, 0 = replace immediately)<input name=overlap_minutes value=0 inputmode=numeric></label>{admin_optional}<button>Rotate and show new key</button></form>"""
+    toggle='enable' if client['disabled'] else 'disable'
+    state=f"""<h2>{toggle.capitalize()} client</h2><form method=post action=/clients/{cid}/{toggle}>{csrf}{admin_optional}<button>{toggle.capitalize()}</button></form>"""
+    test=f"""<h2>Test this client</h2><p>Asks the router which model it would pick for this client. No model is called and nothing is spent.</p><form method=post action=/clients/{cid}/test>{csrf}<label>Router admin key{ADMIN_FIELD.replace('>',' required>')}</label><button>Test</button></form>"""
+    delete=f"""<h2>Delete client</h2><form method=post action=/clients/{cid}/delete>{csrf}<label>Type {cid} to confirm<input name=confirm autocomplete=off required></label>{admin_optional}<button>Delete client</button></form>"""
+    activity=activity_block(client_id,row[0],act.get('activity') if act.get('ok') else None)
+    return page('Client '+client_id,nav('/clients')+'<p><a href=/clients>All clients</a></p>'+summary+'<h2>Activity</h2>'+activity+test+rotate+state+delete)
+
+async def client_action(req,client_id,operation):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    f=signed[2]
+    message={'op':operation,'id':client_id,'admin_key':f.get('admin_key','').strip()}
+    if operation=='rotate':message['overlap_minutes']=f.get('overlap_minutes','0').strip() or '0'
+    if operation=='delete':message['confirm']=f.get('confirm','').strip()
+    return message,await asyncio.to_thread(clientwriter,message)
+
+@app.post('/clients/{client_id}/rotate')
+async def client_rotate(req:Request,client_id:str):
+    out=await client_action(req,client_id,'rotate')
+    if not isinstance(out,tuple):return out
+    reply=out[1]
+    if not reply.get('ok'):return client_problem(reply.get('error'),back=f'/clients/{client_id}')
+    return key_page('Rotated key',client_id,reply['key'],reply['reload'])
+
+async def simple_change(req,client_id,operation,done):
+    out=await client_action(req,client_id,operation)
+    if not isinstance(out,tuple):return out
+    reply=out[1]
+    if not reply.get('ok'):return client_problem(reply.get('error'),back=f'/clients/{client_id}')
+    return page('Clients',nav('/clients')+f'<p>{escape(done)} {escape(reload_note(reply["reload"]))}</p><p><a href=/clients>All clients</a></p>')
+
+@app.post('/clients/{client_id}/disable')
+async def client_disable(req:Request,client_id:str):
+    return await simple_change(req,client_id,'disable',f'{client_id} is disabled and its keys no longer work.')
+
+@app.post('/clients/{client_id}/enable')
+async def client_enable(req:Request,client_id:str):
+    return await simple_change(req,client_id,'enable',f'{client_id} is enabled.')
+
+@app.post('/clients/{client_id}/delete')
+async def client_delete(req:Request,client_id:str):
+    return await simple_change(req,client_id,'delete',f'{client_id} is deleted.')
+
+@app.post('/clients/{client_id}/activity')
+async def client_activity(req:Request,client_id:str):
+    out=await client_action(req,client_id,'activity')
+    if not isinstance(out,tuple):return out
+    reply=out[1]
+    if not reply.get('ok'):return client_problem(reply.get('error'),back=f'/clients/{client_id}')
+    a=reply['activity'].get(client_id)
+    if a is None:return client_problem('unknown_client',404)
+    return page('Clients',nav('/clients')+f'<p>{escape(client_id)} last request: {escape(when(a.get("last_used_at")))}. Spent today ${a.get("spent_today_usd",0):.4f} of ${a.get("daily_target_usd",0):.2f} target.{" Disabled." if a.get("disabled") else ""} The router has not reloaded the client list if this does not match what you expect.</p><p><a href="/clients/{escape(client_id)}">Back</a></p>')
+
+@app.post('/clients/{client_id}/test')
+async def client_test(req:Request,client_id:str):
+    out=await client_action(req,client_id,'test')
+    if not isinstance(out,tuple):return out
+    reply=out[1]
+    if not reply.get('ok'):return client_problem(reply.get('error'),back=f'/clients/{client_id}')
+    d=reply['decision']
+    pick=d.get('would_route_to') or {}
+    rows=[('Would route to',pick.get('model','No eligible model')),('Provider',pick.get('provider','—')),('Lane',pick.get('lane','—')),
+          ('Level',d.get('level','—')),('Task class',d.get('task_class','—')),('Data class',d.get('data_class','—')),
+          ('Eligible candidates',len(d.get('candidates') or []))]
+    return page('Client test',nav('/clients')+f'<p>The router answered for {escape(client_id)}. No model was called.</p>'+table(['Field','Value'],rows)+f'<p><a href="/clients/{escape(client_id)}">Back</a></p>')

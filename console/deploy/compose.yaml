@@ -22,6 +22,7 @@ services:
       - /root/sovereign-router-v05/state/operator-policy:/operator-policy
       - discovery-output:/discovery:ro
       - keywriter-socket:/run/keywriter:ro
+      - clientwriter-socket:/run/clientwriter:ro
       - /root/sovereign-router-v05/state/registry.json:/inventory/registry.json:ro
       - /root/sovereign-router-v05/state/clients.json:/inventory/clients.json:ro
       - keeper-data:/keeper:ro
@@ -67,6 +68,49 @@ services:
     volumes:
       - /root/sovereign-router-v05/secrets:/keys
       - keywriter-socket:/run/keywriter
+    networks: [router-internal]
+  # Client registry writer: the only part that can change clients.json.
+  # It needs the state directory (atomic replace) but only touches clients.json
+  # and clients.revisions. No TCP listener; its internal network is used to call
+  # the gateway (reload, last used, test). Optional: CLIENTWRITER_ADMIN_KEY_FILE.
+  clientwriter-init:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
+    pull_policy: never
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    healthcheck: {disable: true}
+    entrypoint: ["python","-c","import os; os.chown('/run/clientwriter',10001,10001)"]
+    volumes: ["clientwriter-socket:/run/clientwriter"]
+  clientwriter:
+    image: ${CONSOLE_IMAGE:-192.168.0.28:5000/sovereign-router-console:910b9d0}
+    pull_policy: never
+    container_name: sovereign-router-clientwriter
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CLIENTS_FILE: /state/clients.json
+      CLIENT_REVISIONS: /state/clients.revisions
+    depends_on:
+      clientwriter-init: {condition: service_completed_successfully}
+    entrypoint: ["python","/console/clientwriter.py"]
+    healthcheck:
+      test: ["CMD","python","/console/clientwriter.py","ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - /root/sovereign-router-v05/state:/state
+      - clientwriter-socket:/run/clientwriter
     networks: [router-internal]
   # Daily provider scan, tests and registry upkeep (keeper.py). It reads the
   # provider keys and writes the one registry file; nothing else on the router.
@@ -149,6 +193,7 @@ volumes:
   console-data: {}
   discovery-output: {}
   keywriter-socket: {}
+  clientwriter-socket: {}
   keeper-data: {}
   keeper-requests: {}
   grade-in: {}

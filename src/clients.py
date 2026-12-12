@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -54,6 +55,12 @@ class ClientPolicy:
     # Providers the owner has cleared to receive this client's sensitive
     # prompts. Empty until the owner decides (spec: open decision).
     sensitive_cleared_providers: tuple[str, ...] = ()
+    # Console-managed lifecycle. A disabled client cannot authenticate.
+    # During a rotation overlap the previous key keeps working until
+    # ``previous_key_expires_at`` (unix seconds).
+    disabled: bool = False
+    previous_key_sha256: Optional[str] = None
+    previous_key_expires_at: Optional[float] = None
 
     def lane_allowed(self, lane: str) -> bool:
         return lane in self.lanes
@@ -89,10 +96,17 @@ class ClientStore:
         if not presented_key:
             return None
         digest = sha256_hex(presented_key)
+        now = time.time()
+        found: Optional[ClientPolicy] = None
         for policy in self.clients.values():
-            if hmac.compare_digest(digest, policy.key_sha256):
-                return policy
-        return None
+            # Compare against every client so timing does not reveal which matched.
+            matched = hmac.compare_digest(digest, policy.key_sha256)
+            if (not matched and policy.previous_key_sha256
+                    and (policy.previous_key_expires_at or 0) > now):
+                matched = hmac.compare_digest(digest, policy.previous_key_sha256)
+            if matched and not policy.disabled:
+                found = policy
+        return found
 
     def is_admin(self, presented_key: Optional[str]) -> bool:
         if not presented_key or not self.admin_key_sha256:
@@ -117,6 +131,9 @@ def load_clients(path: str | Path) -> ClientStore:
             premium_monthly_alert_usd=raw.get("premium_monthly_alert_usd"),
             premium_daily_count_alert=raw.get("premium_daily_count_alert"),
             sensitive_cleared_providers=tuple(raw.get("sensitive_cleared_providers", [])),
+            disabled=bool(raw.get("disabled", False)),
+            previous_key_sha256=raw.get("previous_key_sha256"),
+            previous_key_expires_at=raw.get("previous_key_expires_at"),
         )
         store.clients[policy.id] = policy
     return store

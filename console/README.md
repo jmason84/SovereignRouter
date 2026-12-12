@@ -71,3 +71,14 @@ The overview groups the live request count, token volume and exporter status int
 Verification: Python compilation and isolated dashboard rendering passed with populated and missing metrics. Checks covered active Overview navigation, operator tools and the logout CSRF field. The full console pytest suite requires pytest, which was unavailable in the editing environment. Authenticated browser and deployed mobile checks remain pending.
 
 Release: base the UI change on feat/console-settings, which contains the maintained console. Follow console/README.md to build a commit-tagged console image on VM103. Record the current console image tag before updating the console service. Verify login, overview counts, navigation and logout at router.launchcollective.org on desktop and mobile. Roll back by restoring the recorded console image tag. Deployment has not been verified.
+
+## Layout and configuration
+
+Navigation follows `docs/productization/GUI-SPEC.md` section 1: Dashboard, Providers, Models,
+Clients, Rules (`/policy`), Observability, Changes, Backup, Settings, with Route review,
+Awaiting approval, Pricing and Capabilities under Tools. Changes, Backup and Capabilities are
+placeholders that say what is not built yet. A status strip under the header reads the gateway
+`/health` (version, alert-chain poll age, emergency level, resting routes).
+
+Optional environment: `HEALTH_URL` (default `http://192.168.0.166:6075/health`),
+`METRICS_URL` (default `http://192.168.0.166:9465/metrics`), `POLICY_SHADOW_URL`.

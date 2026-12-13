@@ -53,3 +53,20 @@ def test_existing_sticky_binding_cannot_restore_excluded_model(client, app):
     second = client.post("/v1/chat/completions", json=body, headers=auth("hermes"))
     assert second.status_code == 200
     assert second.headers["X-Sovereign-Model"] != MODEL
+
+
+@pytest.mark.parametrize("bad", ["groq/gpt-oss-120b", None, [""], [42], [" model "]])
+def test_invalid_exclusion_config_rejected(tmp_path, bad):
+    p = tmp_path / "clients.json"
+    p.write_text(json.dumps({"clients": [{"id": "hermes",
+        "key_sha256": sha256_hex(RAW_KEYS["hermes"]), "excluded_models": bad}]}))
+    with pytest.raises(ValueError, match="excluded_models"):
+        load_clients(p)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_rejected_pin_with_stream_flag(client, app, stream):
+    app.state.clients.get("hermes").excluded_models = (MODEL,)
+    r = client.post("/v1/chat/completions", json=chat_body("hello", model=MODEL, stream=stream),
+                    headers=auth("hermes"))
+    assert r.status_code == 403

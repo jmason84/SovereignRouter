@@ -128,3 +128,31 @@ def test_sidecar_not_called_when_rules_confident():
     result = asyncio.run(clf.classify("delete the docker container for the old stack"))
     assert result.level == 4
     assert calls == []  # confident rules decision: sidecar untouched
+
+
+def test_intent_respects_the_requested_deliverable_and_real_operations():
+    report = classify_rules("Draft an email about the database upgrade and planned failover.")
+    assert (report.task_class, report.level) == ("chat", 2)
+    structured = classify_rules("Convert this monitoring record to JSON: the worker restarted the server.")
+    assert (structured.task_class, structured.level) == ("chat", 2)
+    action = classify_rules("Delete the obsolete database and return the result as JSON.")
+    assert (action.task_class, action.level) == ("infra", 4)
+    document = "Extract the active contracts from the attached audit trail."
+    assert classify_rules(document, est_input_tokens=8_000).task_class != "long-context"
+    assert classify_rules(document, est_input_tokens=8_001).task_class == "long-context"
+
+
+def test_dependencies_escalate_only_an_operational_release_plan():
+    release = "The deployment depends on a database backup, which depends on disk provisioning. Outline the execution order."
+    assert classify_rules(release).level == 5
+    text = "Explain why the database depends on disk access, which depends on permissions."
+    assert classify_rules(text).level < 5
+
+
+def test_low_confidence_sidecar_does_not_promote_the_request():
+    clf = _classifier_with_transport(
+        lambda request: httpx.Response(200, json={"level": 5, "task_class": "infra", "confidence": 0.51})
+    )
+    result = asyncio.run(clf.classify("Tell me about our weekend plans"))
+    assert (result.task_class, result.level, result.layer) == ("chat", 2, "rules")
+    assert "sidecar_below_confidence_floor" in result.signals

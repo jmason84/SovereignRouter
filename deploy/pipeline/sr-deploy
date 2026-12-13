@@ -87,10 +87,11 @@ pull_digest() { # repo tag -> repo@sha256
 }
 
 redeploy() { # file with GATEWAY_IMAGE / CONSOLE_IMAGE
-  local G="" C=""; . "$1"; G="$GATEWAY_IMAGE"; C="${CONSOLE_IMAGE:-}"
+  local G="" C="" failed=0; . "$1"; G="$GATEWAY_IMAGE"; C="${CONSOLE_IMAGE:-}"
   [ -n "$G" ] || die "no gateway image in $1"
-  deploy_gateway "$G"
-  [ -z "$C" ] || deploy_console "$C"
+  deploy_gateway "$G" || failed=1
+  [ -z "$C" ] || deploy_console "$C" || failed=1
+  return "$failed"
 }
 
 cmd_status() {
@@ -123,10 +124,10 @@ cmd_apply() {
   backup
   { echo "SOURCE_SHA=$SHA"; echo "RELEASE_TAG=$TAG"; echo "GATEWAY_IMAGE=$G"; echo "CONSOLE_IMAGE=$C"; } > "$REL/release.env"
   log "gateway -> $G"
-  deploy_gateway "$G"
+  deploy_gateway "$G" || rollback_from "$REL" "gateway Compose update failed"
   if ! wait_healthy "$GATEWAY_CONTAINER" "$GATEWAY_HEALTH_URL"; then rollback_from "$REL" "gateway failed health check"; fi
   log "console -> $C"
-  deploy_console "$C"
+  deploy_console "$C" || rollback_from "$REL" "console Compose update failed"
   if ! check_all; then rollback_from "$REL" "post-deploy checks failed"; fi
   echo applied > "$REL/status"; log "release ${TAG:-$src} applied OK"
 }
@@ -134,17 +135,23 @@ cmd_apply() {
 rollback_from() { # release dir, reason
   log "ROLLBACK: $2"
   REL="$1"; [ -f "$REL/previous.env" ] || die "no previous.env in $REL"
-  redeploy "$REL/previous.env" || log "rollback redeploy reported an error"
+  local redeploy_ok=1
+  redeploy "$REL/previous.env" || { redeploy_ok=0; log "rollback redeploy reported an error"; }
   # clients.json is never restored automatically: operators may have changed it since the backup.
   [ -f "$REL/clients.json.before" ] && cmp -s "$REL/clients.json.before" "$SR_ROOT/state/clients.json" \
     || log "clients.json differs from the pre-deploy copy; if needed: cp -a $REL/clients.json.before $SR_ROOT/state/clients.json (keep 644 root) and reload"
-  echo rolled-back > "$REL/status"
-  check_all && log "rollback healthy" || log "WARNING: still unhealthy after rollback; restore from $REL/state.tgz"
-  exit "${3:-2}"
+  if [ "$redeploy_ok" = 1 ] && check_all; then
+    echo rolled-back > "$REL/status"
+    log "rollback healthy"
+    exit "${3:-2}"
+  fi
+  echo rollback-failed > "$REL/status"
+  log "WARNING: rollback did not verify; inspect the running services and backup at $REL/state.tgz"
+  exit 2
 }
 
 cmd_rollback() {
-  local last; last=$(grep -l '^applied$' "$SR_RELEASES"/*/status 2>/dev/null | sort | tail -1 || true)
+  local last; last=$(grep -El '^(applied|rollback-failed)$' "$SR_RELEASES"/*/status 2>/dev/null | sort | tail -1 || true)
   [ -n "$last" ] || die "no applied release to roll back"
   rollback_from "$(dirname "$last")" "manual rollback" 0
 }

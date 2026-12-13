@@ -55,7 +55,17 @@ RETEST_WITHIN_DAYS = int(os.environ.get('KEEPER_RETEST_DAYS', '7'))
 PAID_RETEST_DAILY_USD = float(os.environ.get('KEEPER_PAID_USD', '1.0'))
 PACE = float(os.environ.get('KEEPER_PACE', '3'))
 PROVIDER_PACE = {'cerebras': 13.0}
-RUN_AT = os.environ.get('KEEPER_RUN_AT', '03:20')
+# Daily run starts just after the 00:00 UTC free-pool resets (Cloudflare
+# neurons, OpenRouter free pool): production exhausts Cloudflare's daily
+# allocation by ~00:16-00:21 UTC, so probes must land in the first
+# minutes. UTC-explicit so container TZ cannot drift it (the old 03:20
+# Denver run probed Cloudflare ten hours after its allocation was gone).
+RUN_AT_UTC = os.environ.get('KEEPER_RUN_AT_UTC', '00:10')
+# Providers whose free quota resets daily at 00:00 UTC: probed first.
+DAILY_RESET_PROVIDERS = ('cloudflare', 'openrouter')
+# 429 probe retries: backoff seconds, honoring Retry-After when sent.
+# Bounded per measured model so a congested battery cannot stall the run.
+PROBE_429_BACKOFF = (60.0, 300.0)
 GIVE_UP_AFTER = 5          # consecutive failed calls
 PASSING_CHAT = 3
 WIZARD_MAX_MODELS = 50  # per request
@@ -174,7 +184,9 @@ def pick_free(found, models, state, limit, today):
         queue.sort(key=lambda c: (plain_name(c['model']) in served, -(c['context'] or 0), c['model']))
     picked, names = [], set()
     while len(picked) < limit and any(queues.values()):
-        for provider in sorted(queues):
+        for provider in sorted(queues, key=lambda p: (
+                DAILY_RESET_PROVIDERS.index(p)
+                if p in DAILY_RESET_PROVIDERS else len(DAILY_RESET_PROVIDERS), p)):
             while queues[provider]:
                 c = queues[provider].pop(0)
                 if plain_name(c['model']) not in names:
@@ -223,6 +235,12 @@ class Unreachable(Exception):
     pass
 
 
+# Last probe instant per provider, shared across Route objects: pacing
+# is per provider, not per model, so same-provider models cannot burst
+# past a provider's rate limit back to back.
+_PROVIDER_LAST_PROBE: dict[str, float] = {}
+
+
 class Route:
     """The model under test behind its own private gateway."""
 
@@ -230,9 +248,30 @@ class Route:
         self.client, self.key, self.entry = client, key, entry
         self.failures, self.last, self.latencies = 0, 0.0, []
         self.spent = 0.0
+        self.probe_429_retries = 0
 
     def post(self, messages, tools=None):
-        wait = PROVIDER_PACE.get(self.entry['provider'], PACE) - (time.monotonic() - self.last)
+        while True:
+            result = self._post_once(messages, tools)
+            if result.get('error') != 'http_429' or \
+                    self.probe_429_retries >= len(PROBE_429_BACKOFF):
+                return result
+            # A 429 is congestion, not evidence about the model: back
+            # off (Retry-After wins) and probe again before any verdict.
+            backoff = PROBE_429_BACKOFF[self.probe_429_retries]
+            retry_after = result.get('retry_after')
+            if retry_after:
+                backoff = max(backoff, min(float(retry_after), 600.0))
+            self.probe_429_retries += 1
+            log(f"{self.entry['id']}: http_429, retry "
+                f"{self.probe_429_retries}/{len(PROBE_429_BACKOFF)} "
+                f"after {backoff:.0f}s")
+            time.sleep(backoff)
+
+    def _post_once(self, messages, tools=None):
+        provider = self.entry['provider']
+        last = max(self.last, _PROVIDER_LAST_PROBE.get(provider, 0.0))
+        wait = PROVIDER_PACE.get(provider, PACE) - (time.monotonic() - last)
         if wait > 0:
             time.sleep(wait)
         body = {'model': self.entry['id'], 'messages': messages}
@@ -247,11 +286,19 @@ class Route:
         except Exception as error:
             response, data, status = None, None, type(error).__name__
         self.last = time.monotonic()
+        _PROVIDER_LAST_PROBE[provider] = self.last
         if status != 200:
             self.failures += 1
             if self.failures >= GIVE_UP_AFTER:
                 raise Unreachable(f'http_{status}')
-            return {'error': f'http_{status}', 'served': None, 'escalated': False, 'message': None}
+            retry_after = None
+            if response is not None:
+                try:
+                    retry_after = float(response.headers.get('retry-after'))
+                except (TypeError, ValueError):
+                    retry_after = None
+            return {'error': f'http_{status}', 'served': None, 'escalated': False,
+                    'message': None, 'retry_after': retry_after}
         self.failures = 0
         self.latencies.append((self.last - started) * 1000)
         usage = data.get('usage') or {}
@@ -325,7 +372,13 @@ def measure(entry, keys, grader=grade):
                 for task, messages in quality_battery.tasks_for(kind):
                     answers[f'{kind}:{task}'] = route.answer(messages)
         except Unreachable as why:
-            return {'unreachable': str(why), 'spent': route.spent}
+            result = {'unreachable': str(why), 'spent': route.spent}
+            if str(why) == 'http_429':
+                # Congested after backoff retries: quota-blocked, not
+                # model-dead. Callers record it inconclusive and retry
+                # on a later run instead of judging the model.
+                result['quota_blocked'] = True
+            return result
         scores = grader(entry['id'], answers)
         return {'tooling': tools['tooling_score'], **scores, 'spent': route.spent,
                 'latency': int(statistics.median(route.latencies)) if route.latencies else None}
@@ -349,6 +402,9 @@ def add_model(c, keys, report, grader, today):
     row = {'id': entry['id'], 'model': c['model'], 'free': c['free'],
            **{k: v for k, v in result.items() if k != 'spent'}}
     report['spent'] = round(report['spent'] + result.get('spent', 0), 4)
+    if result.get('quota_blocked'):
+        report['inconclusive'].append(row)
+        return 1
     if 'unreachable' in result:
         report['unreachable'].append(row)
         return 3
@@ -405,8 +461,13 @@ def due_for_retest(models, today):
     due = [m for m in models if m.get('enabled', True) and m.get('verified_until')
            and m['verified_until'] <= limit]
     # Soonest to expire first; among those, cheapest first.
-    return sorted(due, key=lambda m: (m['verified_until'],
-                                      test_cost(m.get('input_usd_per_million'), m.get('output_usd_per_million'))))
+    # Daily-reset pools first: their quota is freshest (and scarcest)
+    # in the first minutes after 00:00 UTC, when the run starts.
+    return sorted(due, key=lambda m: (
+        DAILY_RESET_PROVIDERS.index(m['provider'])
+        if m['provider'] in DAILY_RESET_PROVIDERS else len(DAILY_RESET_PROVIDERS),
+        m['verified_until'],
+        test_cost(m.get('input_usd_per_million'), m.get('output_usd_per_million'))))
 
 
 def load_state():
@@ -440,17 +501,9 @@ def run_daily(scan=None, grader=grade, catalog=None):
         write_json(DATA / 'last-run.json', report)
 
     save()
-    log('scanning providers')
-    if scan is None:
-        scan = lambda: subprocess.run([sys.executable, str(Path(__file__).with_name('discovery.py'))],
-                                      check=True, timeout=600)
-    guarded(report, 'scan', scan)
-    review = read_json(REVIEW, {})
-    if catalog is None:
-        catalog = guarded(report, 'price catalog', fetch_catalog) or {}
-    found = candidates(review, registry_models(), catalog)
-    write_json(DATA / 'queue.json', paid_queue(found, registry_models()))
-
+    # Retests first: daily-reset providers (Cloudflare, OpenRouter) are
+    # probed in the first minutes after the 00:00 UTC reset, before the
+    # provider scan and before production burns the fresh allocation.
     for entry in due_for_retest(registry_models(), today):
         cost = test_cost(entry.get('input_usd_per_million'), entry.get('output_usd_per_million'))
         if entry['provider'] not in keys:
@@ -464,6 +517,17 @@ def run_daily(scan=None, grader=grade, catalog=None):
         guarded(report, entry['id'], lambda: retest(entry, keys, report, grader, today))
         state['spend'][today] = round(state['spend'].get(today, 0) + report['spent'] - before, 4)
         save()
+
+    log('scanning providers')
+    if scan is None:
+        scan = lambda: subprocess.run([sys.executable, str(Path(__file__).with_name('discovery.py'))],
+                                      check=True, timeout=600)
+    guarded(report, 'scan', scan)
+    review = read_json(REVIEW, {})
+    if catalog is None:
+        catalog = guarded(report, 'price catalog', fetch_catalog) or {}
+    found = candidates(review, registry_models(), catalog)
+    write_json(DATA / 'queue.json', paid_queue(found, registry_models()))
 
     usable = [c for c in found if c['provider'] in keys]
     for c in pick_free(usable, registry_models(), state, NEW_FREE_PER_RUN, today):
@@ -603,11 +667,17 @@ def run_wizard(grader=grade):
 
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
-    log(f'model keeper ready; daily run at {RUN_AT}')
+    log(f'model keeper ready; daily run at {RUN_AT_UTC} UTC')
     while True:
         try:
-            if time.strftime('%H:%M') >= RUN_AT and load_state().get('last_daily') != date.today().isoformat():
+            utc_now = time.gmtime()
+            utc_today = time.strftime('%Y-%m-%d', utc_now)
+            if time.strftime('%H:%M', utc_now) >= RUN_AT_UTC and \
+                    load_state().get('last_daily_utc') != utc_today:
                 run_daily()
+                state = load_state()
+                state['last_daily_utc'] = utc_today
+                write_json(DATA / 'state.json', state)
             run_approvals()
             run_wizard()
         except Exception as error:

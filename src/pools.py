@@ -96,8 +96,16 @@ POOL_UNIT_BUDGETS: dict[str, float] = {
 # successful probe, because observation contradicted the documentation.
 POOL_RESET_POLICY: dict[str, str] = {
     "openrouter-free": "documented",
-    "cloudflare-workers-ai": "observed_divergent",
+    # Was "observed_divergent" after the 2026-11-12/13 non-reset. A week
+    # of December ledger data supersedes that: the pool serves again
+    # after 00:00 UTC and re-exhausts ~00:16-00:21 UTC daily, so the
+    # documented daily reset holds (owner-approved 429 fix, 2026-12-13).
+    "cloudflare-workers-ai": "documented",
 }
+
+# Buffer past the documented reset before a daily-quota pool is probed
+# again, so the probe does not race the provider's own reset clock.
+DAILY_RESET_BUFFER_S = 120.0
 
 PROBE_INTERVAL_S = 300.0  # max seconds before a resting scope admits a probe
 # How long one claimed probe holds its scope closed to other requests. A
@@ -347,7 +355,7 @@ class DemotionTracker:
         st.cooldown_s = cooldown
         if scope == "pool" and \
                 POOL_RESET_POLICY.get(target) == "documented":
-            st.demoted_until = _next_utc_midnight(now)
+            st.demoted_until = _next_utc_midnight(now) + DAILY_RESET_BUFFER_S
         elif scope == "pool" and \
                 POOL_RESET_POLICY.get(target) == "observed_divergent":
             # Documented reset is known NOT to hold: demote until a
@@ -355,9 +363,17 @@ class DemotionTracker:
             st.demoted_until = None
         else:
             st.demoted_until = now + cooldown
-        st.probe_after = now + min(cooldown, PROBE_INTERVAL_S) \
-            if st.demoted_until is None else min(st.demoted_until,
-                                                 now + PROBE_INTERVAL_S)
+        if scope == "pool" and st.demoted_until is not None:
+            # Daily-quota pool: no half-open probes before the reset.
+            # Probing a pool whose daily allocation is spent only mints
+            # another 429 (74-319/day observed on Cloudflare) and the
+            # fallback latency that rides with it. First probe is the
+            # first request after midnight + buffer.
+            st.probe_after = st.demoted_until
+        else:
+            st.probe_after = now + min(cooldown, PROBE_INTERVAL_S) \
+                if st.demoted_until is None else min(st.demoted_until,
+                                                     now + PROBE_INTERVAL_S)
         st.state = "demoted"
         st.probe_in_flight = False
         return self._annotation(scope, target, failure.failure_class, st)

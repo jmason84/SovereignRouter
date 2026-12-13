@@ -80,7 +80,9 @@ def test_neuron_estimate_alone_does_not_rest_the_pool():
     assert t.resting_scope(e, T0 + 1) is None
     _observe(t, e, 429, body='{"errors":[{"code":4006}]}')
     assert t.resting_scope(e, T0 + 1) == "pool"
-    assert t.resting_scope(e, T0 + PROBE_INTERVAL_S + 1) is None
+    # 429 fix 2026-12-13: a real daily-allocation 4006 rests the pool
+    # until UTC midnight + buffer — no probe at the 5-minute interval.
+    assert t.resting_scope(e, T0 + PROBE_INTERVAL_S + 1) == "pool"
 
 
 def test_paid_402_leaves_the_providers_free_routes_alone():

@@ -191,10 +191,11 @@ def test_test05_neuron_pool_accounting_marks_exhaustion():
     # Neuron exhaustion is congestion on a free pool — never mislabeled
     # as account death, and there is no paid overage to confuse it with.
     assert ann[0]["failure_class"] == "congested"
-    # Observed reset behavior contradicts the documented midnight
-    # reset, so the demotion runs until a successful probe.
-    assert ann[0]["until"] is None
-    assert ann[0]["reset_source"] == "observed_divergent"
+    # December ledger data superseded the Nov observed-divergent call:
+    # the documented midnight reset holds, so the demotion runs until
+    # next UTC midnight + buffer (429 fix, 2026-12-13).
+    assert ann[0]["until"] is not None and ann[0]["until"] > T0
+    assert ann[0]["reset_source"] == "documented_daily_reset"
     assert tracker.pool_day_units("cloudflare-workers-ai", T0) == 10500.0
 
 
@@ -359,3 +360,42 @@ def test_explicit_pin_overrides_a_resting_model(tmp_path):
             headers=auth("hermes"))
     assert r2.status_code == 200
     assert r2.headers["X-Sovereign-Model"] == "groq/gpt-oss-120b"
+
+
+# ----------------------------------------------------------------------
+# 429 fix (2026-12-13): daily-quota pools rest until the reset, with
+# no half-open probes into a spent allocation
+# ----------------------------------------------------------------------
+
+def test_daily_quota_pool_no_probes_before_midnight():
+    from pools import DAILY_RESET_BUFFER_S, _next_utc_midnight
+    tracker = DemotionTracker()
+    e = _entry("cloudflare/gpt-oss-120b")
+    body = json.dumps({"errors": [{"code": 4006, "message":
+                                   "you have used up your daily free allocation"}]})
+    ann = tracker.observe(entry=e, failure=_fail(e, 429, body), now=T0)
+    until = _next_utc_midnight(T0) + DAILY_RESET_BUFFER_S
+    assert ann[0]["until"] == until
+    assert ann[0]["reset_source"] == "documented_daily_reset"
+    # Resting for the whole day: no probe admitted at +5 min or +1 h.
+    assert tracker.resting_scope(e, T0 + 300) == "pool"
+    assert tracker.resting_scope(e, T0 + 3600) == "pool"
+    assert tracker.admit_probe("pool", "cloudflare-workers-ai",
+                               now=T0 + 3600) is False
+    # First probe is the first request after midnight + buffer.
+    assert tracker.resting_scope(e, until + 1) is None
+    assert tracker.admit_probe("pool", "cloudflare-workers-ai",
+                               now=until + 1) is True
+    # A failed probe re-demotes to the following midnight, not 15 min.
+    tracker.observe(entry=e, failure=_fail(e, 429, body), now=until + 2)
+    assert tracker._scopes[("pool", "cloudflare-workers-ai")].demoted_until \
+        == _next_utc_midnight(until + 2) + DAILY_RESET_BUFFER_S
+
+
+def test_model_scope_429_cooldown_unchanged():
+    tracker = DemotionTracker()
+    e = _entry("cloudflare/gpt-oss-120b")
+    tracker.observe(entry=e, failure=_fail(e, 429, "{}"), now=T0)
+    st = tracker._scopes[("model", e.id)]
+    assert st.demoted_until == T0 + 60.0  # model base cooldown
+    assert tracker.resting_scope(e, T0 + 61) is None

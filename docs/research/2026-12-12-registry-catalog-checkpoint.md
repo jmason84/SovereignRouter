@@ -1,0 +1,9 @@
+# Registry and OpenRouter catalog checkpoint, 2026-12-12
+
+For complete chronology, see [registry cutover](2026-12-11-live-registry-cutover.md) and [replay triage](2026-12-11-registry-and-golden-triage.md).
+
+- The production bulk import consumed 466 OpenRouter public listings, found 27 registered, and enrolled 307 as disabled. Exactly 132 remained catalog-only, comprising 88 batch variants, 18 mixed-output variants, six dynamically priced routes, and 20 model-name resolution conflicts.
+- The imported registry held 495 records and 118 enabled routes. All prior model resolution and enabled-route ordering were preserved by the importer. On December 12 the read-only machine API returned 119 enabled routes and six aliases. The current complete record count and author of the intervening change require a private registry reconciliation.
+- The exact public API response is supplied in the downloadable source package as `docs/research/evidence/2026-12-12-machine-catalog.json`, SHA-256 `149cf5d65793df033010a54d1117d099b3eb82df15537b9e1ebdb9754cdbd2d0`.
+- The live microbenchmark used 15 synthetic calls, 512 output tokens per call, temperature 0, no retries and a USD 0.03 cap. GLM Flash Latest scored 8/8, Solar Mini 6/8, Mistral NeMo 3/8, Qwen2.5 7B 1/8, and Ling 0/8. All five passed the one exact tool-call test. Median latencies in that order were 4167, 1301, 1706, 2951 and 2542 ms. Reported OpenRouter cost was USD 0.0001697556. Adding provider estimates for DeepInfra and SiliconFlow gives about USD 0.00022157. The benchmark did not change routing policy. The complete benchmark program is [paid_live_benchmark.py](../../tools/router_research/paid_live_benchmark.py).
+- The catalog import is repeatable with `python tools/router_research/import_openrouter_catalog.py src/registry.json --date 2026-12-12 > /tmp/openrouter-registry-candidate.json`. This produces a candidate with entries disabled. A local input snapshot can be specified with `--catalog`.

@@ -227,3 +227,40 @@ def test_policy_preview_apply_and_rollback(console, monkeypatch):
     assert post(client, "/policy/apply", dict(csrf=csrf, action="rollback", base=1, restore=0,
                                               password=PASSWORD)).status_code == 303
     assert ui.operator_policy.current()[1]["warnings"] == {}
+
+
+def test_openrouter_catalog_reports_registry_status_and_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("UI_DATA", str(tmp_path))
+    (tmp_path / "initial-password").write_text(PASSWORD)
+    sys.modules.pop("router_ui", None)
+    import router_ui as ui
+
+    client = TestClient(ui.app, base_url=ORIGIN)
+    monkeypatch.setattr(ui, 'inventory', lambda name: [
+        {'provider': 'openrouter', 'model': 'author/enabled', 'id': 'openrouter/enabled'},
+        {'provider': 'openrouter', 'model': 'author/disabled', 'id': 'openrouter/disabled',
+         'enabled': False},
+    ])
+    cards = {name: {'name': '<Model>', 'pricing': {'prompt': '0.000000021', 'completion': '-1'},
+                    'supported_parameters': ['tools']}
+             for name in ('author/enabled', 'author/disabled', 'author/catalog')}
+    monkeypatch.setattr(ui, 'fetch_openrouter_catalog', lambda: cards)
+
+    assert client.get('/catalog?provider=openrouter', follow_redirects=False).status_code == 303
+    assert post(client, "/login", {"username": "jordan", "password": PASSWORD}).status_code == 303
+    response = client.get('/catalog?provider=openrouter')
+    assert response.status_code == 200
+    for value in ('3 public listings', 'Enabled', 'Disabled', 'Catalog only', '0.021', '&lt;Model&gt;'):
+        assert value in response.text
+    filtered = client.get('/catalog?provider=openrouter&q=AUTHOR%2FDISABLED')
+    assert 'Showing 1' in filtered.text
+    assert 'author/catalog' not in filtered.text
+
+    def unavailable():
+        raise OSError('provider unavailable')
+
+    monkeypatch.setattr(ui, 'fetch_openrouter_catalog', unavailable)
+    ui.openrouter_catalog_cache['until'] = 0
+    assert 'Showing the last successful listing' in client.get('/catalog?provider=openrouter').text
+    ui.openrouter_catalog_cache.clear()
+    assert client.get('/catalog?provider=openrouter').status_code == 503

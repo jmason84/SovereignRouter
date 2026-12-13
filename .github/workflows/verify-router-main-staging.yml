@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - name: pr-57
-            sha: cc0e534c3468559b2d65bc3d99e80f9f64c03d0a
+            sha: 7169cfd0a1369fc84e5f19c324b8987ee5b5b6f9
             replay: false
             catalog: false
           - name: pr-58
@@ -28,7 +28,7 @@ jobs:
             replay: false
             catalog: true
           - name: combined
-            sha: fa3d0afb211c11e95458c7b1faabd3c0df69749e
+            sha: 5f3f7bdcabe8f4fa5f83e97e310040f54394e2d9
             replay: true
             catalog: true
     steps:

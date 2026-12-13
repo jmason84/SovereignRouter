@@ -7,6 +7,6 @@
 ARG GATEWAY_IMAGE=192.168.0.28:5000/sovereign-router:v0.14.0
 FROM ${GATEWAY_IMAGE}
 USER root
-COPY --chmod=644 console/src/*.py src/operator_policy.py tools/tooling_battery.py tools/quality_battery.py /console/
+COPY --chmod=644 console/src/*.py src/operator_policy.py src/openrouter_catalog.py tools/tooling_battery.py tools/quality_battery.py /console/
 RUN chmod 755 /console
 USER sovereign

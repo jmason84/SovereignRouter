@@ -3,7 +3,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 class Direct(u.HTTPRedirectHandler):
     def redirect_request(self,*args):return None
-registry=json.loads(Path('/inventory/registry.json').read_text())['models']
+registry=json.loads(Path(os.environ.get('KEEPER_REGISTRY', '/inventory/registry.json')).read_text())['models']
 hosts={'aion':'api.aionlabs.ai','cerebras':'api.cerebras.ai','cloudflare':'api.cloudflare.com','deepseek':'api.deepseek.com','google':'generativelanguage.googleapis.com','huggingface':'router.huggingface.co','kilo':'ai-gateway.kilo.ai','meta':'api.meta.ai','mistral':'api.mistral.ai','novita':'api.novita.ai','nrouter':'api.nrouter.ai','nvidia':'integrate.api.nvidia.com','orcarouter':'api.orcarouter.ai','unorouter':'api.unorouter.com','zai':'api.z.ai','groq':'api.groq.com','deepinfra':'api.deepinfra.com','ollama':'ollama.com','openai':'api.openai.com','openrouter':'openrouter.ai','siliconflow':'api.siliconflow.com'}
 defaults={'groq':'/openai/v1','openrouter':'/api/v1','deepinfra':'/v1/openai'}
 def per_million(value):

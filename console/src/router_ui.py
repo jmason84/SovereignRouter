@@ -410,7 +410,8 @@ def inventory(name):
         # single-file bind mount pointing at the old file, so ask the writer first.
         listed=clientwriter({'op':'list'})
         if listed.get('ok'):return listed['clients']
-    return json.loads(Path('/inventory',name+'.json').read_text())[name if name=='clients' else 'models']
+    directory=os.environ.get('UI_REGISTRY_DIR','/inventory') if name=='registry' else '/inventory'
+    return json.loads(Path(directory,name+'.json').read_text())[name if name=='clients' else 'models']
 
 def private(req):
     return session(req)[1]

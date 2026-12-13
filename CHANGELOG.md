@@ -58,6 +58,11 @@ the Changes log. See `console/README.md`.
 Release pipeline helpers (no gateway change): `deploy/pipeline/capture-baseline` (read-only, redacting VM103 snapshot),
 `install`, `smoke.sh` (one `/v1/shadow` call per client family, no spend) and `RUNBOOK.md` with the owner's steps.
 
+Live registry layout on VM103 (no routing change): `SOVEREIGN_REGISTRY_PATH` (gateway), `UI_REGISTRY_DIR` (console) and
+`KEEPER_ATOMIC_REGISTRY=1` (keeper) are ported from the cutover branches into main, so the release images can replace the
+hand-mounted code copies. The gateway also notices a replaced registry file by inode. `deploy/pipeline/console-stack.vm103.yml`
+and `sr-deploy.conf.vm103` are the live stack and config adapted for `sr-deploy`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

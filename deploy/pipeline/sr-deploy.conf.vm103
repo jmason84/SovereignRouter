@@ -1,0 +1,19 @@
+# /etc/sr-deploy.conf for VM103, from the 2026-12-13 capture. Copy to /etc/sr-deploy.conf (mode 600).
+SR_ROOT=/root/sovereign-router-v05
+GATEWAY_CONTAINER=sovereign-router-v05-gateway
+GATEWAY_PROJECT=sovereign-router-v05
+GATEWAY_SERVICE=gateway
+GATEWAY_COMPOSE_FILES="/root/sovereign-router-v05/deploy/docker-compose.v05.yml /root/sovereign-router-v05/deploy/docker-compose.override.yml /root/sovereign-router-v05/deploy/operator-policy.override.yml"
+GATEWAY_HEALTH_URL=http://192.168.0.166:6075/health
+
+# Console = Portainer stack 19. Leave CONSOLE_COMPOSE_FILE empty for the FIRST dry run (gateway only).
+# After RUNBOOK step C3, install deploy/pipeline/console-stack.vm103.yml here and set it:
+CONSOLE_COMPOSE_FILE=
+#CONSOLE_COMPOSE_FILE=/root/sovereign-router-v05/deploy/console-stack.yml
+CONSOLE_PROJECT=sovereign-router-console
+CONSOLE_CONTAINER=sovereign-router-console
+CONSOLE_HEALTH_URL=http://192.168.0.166:6086/login
+
+GHCR_GATEWAY=ghcr.io/jmason84/sovereign-router
+GHCR_CONSOLE=ghcr.io/jmason84/sovereign-router-console
+SR_SMOKE_CMD=/usr/local/sbin/sr-smoke

@@ -1,0 +1,199 @@
+# Console stack for VM103 (Portainer stack 19, project name sovereign-router-console), for sr-deploy.
+# Derived from the live stack file captured 2026-12-13, with these deliberate differences:
+#  1. Every service uses ${CONSOLE_IMAGE} (sr-deploy sets it to the digest it just pulled), instead of the
+#     local-registry tags policy-a29c0654 and 910b9d0.
+#  2. REMOVED the code bind mounts that shadowed the image: /console/router_ui.py, /console/keeper.py and
+#     /console/discovery.py. The cutover registry support they carried is now in main (UI_REGISTRY_DIR,
+#     KEEPER_ATOMIC_REGISTRY, SOVEREIGN_REGISTRY_PATH). If they stayed, the new console and keeper code
+#     would never run.
+#  3. KEPT the /console/keeper-launch.py and /cutover-gate mounts: that launcher is not in the repo and the
+#     keeper entrypoint needs it. Check it still imports cleanly against the new keeper.py (RUNBOOK C2).
+#  4. pull_policy never: sr-deploy has already pulled the digest.
+#  5. ADDED the clientwriter service and its socket (client management, PR 52), which the live stack lacks,
+#     and the /run/clientwriter mount on the console.
+# Everything else (ports, users, caps, read-only roots, healthchecks, volumes, network) is as captured.
+services:
+  console:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    container_name: sovereign-router-console
+    user: "0:0"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PYTHONPATH: "/console"
+      UI_REGISTRY_DIR: "/registry"
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: "America/Denver"
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/login',timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    ports: ["192.168.0.166:6086:8080"]
+    volumes:
+      - /root/sovereign-router-v05/state/operator-policy:/operator-policy
+      - console-data:/data
+      - discovery-output:/discovery:ro
+      - keywriter-socket:/run/keywriter:ro
+      - clientwriter-socket:/run/clientwriter:ro
+      - /root/sovereign-router-v05/state/registry-cutover-d543c27e/store:/registry:ro
+      - /root/sovereign-router-v05/state/clients.json:/inventory/clients.json:ro
+      - keeper-data:/keeper:ro
+      - keeper-requests:/requests
+    tmpfs: ["/tmp:mode=1777"]
+    working_dir: /console
+    entrypoint: ["uvicorn","router_ui:app","--host","0.0.0.0","--port","8080","--no-proxy-headers","--no-access-log"]
+  keywriter-init:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    healthcheck: {disable: true}
+    entrypoint: ["python","-c","import os; os.chown('/run/keywriter',10001,10001)"]
+    volumes: ["keywriter-socket:/run/keywriter"]
+  keywriter:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    container_name: sovereign-router-keywriter
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      keywriter-init: {condition: service_completed_successfully}
+    entrypoint: ["python","/console/keywriter.py"]
+    healthcheck:
+      test: ["CMD","python","/console/keywriter.py","ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - /root/sovereign-router-v05/secrets:/keys
+      - keywriter-socket:/run/keywriter
+    networks: [router-internal]
+  clientwriter:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    container_name: sovereign-router-clientwriter
+    # root without capabilities: the state directory is root-owned and the replaced clients.json must stay
+    # root:root 0644 so the gateway can read it (docs/incidents/2026-11-09-twenty-crm-client-key-outage.md).
+    user: "0:0"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CLIENTS_FILE: /state/clients.json
+      CLIENT_REVISIONS: /state/clients.revisions
+    entrypoint: ["python","/console/clientwriter.py"]
+    healthcheck:
+      test: ["CMD","python","/console/clientwriter.py","ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - /root/sovereign-router-v05/state:/state
+      - clientwriter-socket:/run/clientwriter
+    networks: [router-internal]
+  keeper-init:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    healthcheck: {disable: true}
+    entrypoint: ["python","-c","import os; [os.chown(p,10001,10001) for p in ('/out','/keeper','/grade-in')]; os.chown('/grade-out',65534,65534)"]
+    volumes:
+      - discovery-output:/out
+      - keeper-data:/keeper
+      - grade-in:/grade-in
+      - grade-out:/grade-out
+  keeper:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    container_name: sovereign-router-keeper
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    pids_limit: 128
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      KEEPER_REGISTRY: "/registry/registry.json"
+      KEEPER_ATOMIC_REGISTRY: "1"
+      TZ: "America/Denver"
+    depends_on:
+      keeper-init: {condition: service_completed_successfully}
+    working_dir: /console
+    entrypoint: ["python","/console/keeper-launch.py"]
+    healthcheck: {disable: true}
+    tmpfs: ["/tmp:mode=1777,size=256m"]
+    volumes:
+      - /root/sovereign-router-v05/secrets:/run/provider-keys:ro
+      - /root/sovereign-router-v05/state/registry-cutover-d543c27e/store:/registry:rw
+      - /root/sovereign-router-v05/state/registry-cutover-d543c27e/code/keeper-launch.py:/console/keeper-launch.py:ro
+      - /root/sovereign-router-v05/state/registry-cutover-d543c27e/gate:/cutover-gate:ro
+      - discovery-output:/out
+      - keeper-data:/keeper
+      - keeper-requests:/requests:ro
+      - grade-in:/grade-in
+      - grade-out:/grade-out:ro
+  grader:
+    image: ${CONSOLE_IMAGE:?set by sr-deploy}
+    pull_policy: never
+    container_name: sovereign-router-grader
+    network_mode: none
+    user: "65534:65534"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    depends_on:
+      keeper-init: {condition: service_completed_successfully}
+    working_dir: /console
+    entrypoint: ["python","/console/grader.py"]
+    healthcheck: {disable: true}
+    tmpfs: ["/tmp:mode=1777,size=64m"]
+    volumes:
+      - grade-in:/grade-in:ro
+      - grade-out:/grade-out
+
+networks:
+  router-internal:
+    name: sovereign-v05-internal
+    external: true
+
+volumes:
+  console-data: {}
+  discovery-output: {}
+  keywriter-socket: {}
+  clientwriter-socket: {}
+  keeper-data: {}
+  keeper-requests: {}
+  grade-in: {}
+  grade-out: {}

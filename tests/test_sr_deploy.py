@@ -115,3 +115,77 @@ def test_status_reports_drift(env):
     (fake / "gw.image").write_text(OLD_G)
     r = run((e,), "status")
     assert r.returncode == 1 and "DRIFT gateway" in r.stdout
+
+
+# ---------------------------------------------------------------- capture-baseline, install, smoke
+PIPE = SCRIPT.parent
+SECRET = "sk-live-VERYSECRETVALUE123456"
+
+
+def test_capture_baseline_is_read_only_and_redacts(tmp_path):
+    root = tmp_path / "sr"
+    (root / "deploy").mkdir(parents=True)
+    (root / "state").mkdir()
+    (root / "state" / "clients.json").write_text('{"hermes":"' + SECRET + '"}')
+    (root / "deploy" / "docker-compose.v05.yml").write_text(
+        f"services:\n  gateway:\n    image: x:1\n    environment:\n      OPENROUTER_API_KEY: {SECRET}\n      ADMIN_TOKEN={SECRET}\n    ports: ['6075:6075']\n")
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "docker").write_text(
+        "#!/usr/bin/env bash\necho \"docker $*\" >> \"$FAKE_LOG\"\ncase \"$1\" in compose) echo \"password: " + SECRET + "\"; echo 'image: x:1';; "
+        "inspect) echo 'x:1 sha256:abc';; *) echo ok;; esac\n")
+    (fake / "curl").write_text("#!/bin/sh\necho 'ghcr.io/v2/ -> HTTP 401'\n")
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    out = tmp_path / "out"
+    env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", SR_ROOT=str(root), OUT_DIR=str(out), STAMP="t1", FAKE_LOG=str(tmp_path / "log"))
+    done = subprocess.run([str(PIPE / "capture-baseline")], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    tgz = out / "sr-baseline-t1.tgz"
+    assert tgz.exists() and oct(tgz.stat().st_mode & 0o777) == "0o600"
+    import tarfile
+    with tarfile.open(tgz) as t:
+        text = "\n".join(t.extractfile(m).read().decode() for m in t.getmembers() if m.isfile())
+        names = [m.name for m in t.getmembers()]
+    assert SECRET not in text and "<redacted>" in text
+    assert any(n.endswith("gateway.compose.live.yml") for n in names) and any(n.endswith("docker-compose.v05.yml") for n in names)
+    assert not any("clients.json" in n and n.endswith("clients.json") for n in names)  # listing only, never contents
+    calls = (tmp_path / "log").read_text()
+    assert not any(w in calls for w in (" up", " down", " restart", " rm ", " stop", " pull", " exec"))
+
+
+def test_install_is_idempotent_and_keeps_an_existing_config(tmp_path):
+    env = dict(os.environ, PREFIX=str(tmp_path / "bin"), ETC=str(tmp_path / "etc"))
+    (tmp_path / "etc").mkdir()
+    first = subprocess.run([str(PIPE / "install")], env=env, capture_output=True, text=True)
+    assert first.returncode == 0 and (tmp_path / "bin" / "sr-deploy").exists()
+    conf = tmp_path / "etc" / "sr-deploy.conf"
+    assert oct(conf.stat().st_mode & 0o777) == "0o600"
+    conf.write_text("SR_ROOT=/mine\n")
+    second = subprocess.run([str(PIPE / "install")], env=env, capture_output=True, text=True)
+    assert "left as it is" in second.stdout and conf.read_text() == "SR_ROOT=/mine\n"
+    assert "sr-deploy rollback" in second.stdout
+
+
+def smoke(tmp_path, codes, keys="hermes=k1\nn8n=k2\n", mode=0o600):
+    fake = tmp_path / "fake"
+    fake.mkdir(exist_ok=True)
+    (fake / "curl").write_text("#!/bin/bash\nargs=\"$*\"\ncase \"$args\" in *health*) echo " + codes["health"] + ";; *k1*) echo " + codes["k1"] + ";; *) echo " + codes["k2"] + ";; esac\n")
+    (fake / "curl").chmod(0o755)
+    keyfile = tmp_path / "keys"
+    keyfile.write_text(keys)
+    keyfile.chmod(mode)
+    env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", SR_SMOKE_KEYS_FILE=str(keyfile))
+    return subprocess.run([str(PIPE / "smoke.sh")], env=env, capture_output=True, text=True)
+
+
+def test_smoke_passes_only_when_every_call_is_200(tmp_path):
+    ok = smoke(tmp_path, {"health": "200", "k1": "200", "k2": "200"})
+    assert ok.returncode == 0 and "hermes: 200" in ok.stdout and "k1" not in ok.stdout
+    assert smoke(tmp_path, {"health": "200", "k1": "200", "k2": "401"}).returncode == 1
+    assert smoke(tmp_path, {"health": "503", "k1": "200", "k2": "200"}).returncode == 1
+
+
+def test_smoke_refuses_a_loose_or_empty_keys_file(tmp_path):
+    assert smoke(tmp_path, {"health": "200", "k1": "200", "k2": "200"}, mode=0o644).returncode == 1
+    assert smoke(tmp_path, {"health": "200", "k1": "200", "k2": "200"}, keys="").returncode == 1

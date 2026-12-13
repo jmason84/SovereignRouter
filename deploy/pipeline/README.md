@@ -20,18 +20,19 @@ Chosen 2026-12-12 (option A in the project's `pipeline/deployment-pipeline-optio
 Gateway container healthy and `GATEWAY_HEALTH_URL` answers, then optional `SR_NGINX_TEST_CMD` and
 `SR_SMOKE_CMD` (one request per client family), then console container healthy and login page answers.
 
-## One-time setup (not done yet)
-1. Make the two GHCR packages public (Package settings, Change visibility) after the first workflow run.
-2. Capture live state on VM103, read-only, and send the output back so the compose files in this repo can
-   be replaced by the real set:
-       cd /root/sovereign-router-v05/deploy && ls -la
-       docker inspect sovereign-router-v05-gateway --format '{{.Config.Image}} {{.Image}}'
-       docker compose -p sovereign-router-v05 -f docker-compose.v05.yml -f docker-compose.override.yml -f operator-policy.override.yml config > /tmp/gateway.compose.live.yml
-       docker inspect sovereign-router-console --format '{{.Config.Image}}'
-   plus the Portainer stack 19 file (Stacks, sovereign-router-console, Editor).
-3. Install: `install -m 755 deploy/pipeline/sr-deploy /usr/local/sbin/sr-deploy`, copy `sr-deploy.conf.example`
-   to `/etc/sr-deploy.conf` and fill it in. Allow-list `sr-deploy status|apply|rollback` in the maintenance SSH.
-4. Dry run: `sr-deploy status`, then apply the release that matches what already runs.
+## One-time setup (not done yet; needs the owner's hands on VM103 and GitHub)
+Everything below is scripted so each step is one command. Full step-by-step: `deploy/pipeline/RUNBOOK.md`.
+1. Make the two GHCR packages public after the first workflow run (GitHub > Packages > each package > Package settings >
+   Change visibility). Public packages need no credentials on VM103.
+2. On VM103, as root, from a checkout of this repo: `deploy/pipeline/capture-baseline`. It is read-only, redacts secrets and
+   writes `/root/sr-baseline-<stamp>.tgz`; send that file back so the repo compose files can be replaced by the real set.
+   Also copy the Portainer stack 19 file by hand (Stacks > sovereign-router-console > Editor, secrets removed).
+3. `deploy/pipeline/install` puts `sr-deploy` and `sr-smoke` in `/usr/local/sbin` and creates `/etc/sr-deploy.conf` (mode 600)
+   from the example without overwriting an existing one. Fill the config from the baseline. Allow-list exactly
+   `sr-deploy status`, `sr-deploy apply <release>` and `sr-deploy rollback` in the maintenance SSH.
+4. Smoke check: create `/etc/sr-smoke.keys` (mode 600, root only, lines `name=client-key`, one per client family) and set
+   `SR_SMOKE_CMD=/usr/local/sbin/sr-smoke`. It calls `/v1/shadow` (no model call, no spend) and `/health`.
+5. Dry run: `sr-deploy status`, then `sr-deploy apply` of the release that matches what already runs.
 
 ## Known gaps
 - The release manifest is a workflow artifact, not yet committed to git; `sr-deploy` records each applied

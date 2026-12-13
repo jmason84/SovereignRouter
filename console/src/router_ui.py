@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import re
 import secrets
@@ -76,6 +77,7 @@ async def lifespan(_app):
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 origin = "https://router.launchcollective.org"
 cookie = "__Host-router"
+CONSOLE_ACCOUNT = "jordan"
 def page(title, content, status=200):
     bar=strip=''
     if content.startswith('<nav'):
@@ -197,7 +199,7 @@ async def login(req:Request):
     if db.execute("SELECT count(*) FROM failures").fetchone()[0]>=10:
         return PlainTextResponse("Try again in five minutes",429)
     username=values.get("username")
-    role='owner' if username=="jordan" else 'viewer' if username=="viewer" else None
+    role='owner' if username==CONSOLE_ACCOUNT else 'viewer' if username=="viewer" else None
     table_row=db.execute("SELECT salt,digest FROM account").fetchone() if role=='owner' else db.execute("SELECT salt,digest FROM viewer").fetchone() if role=='viewer' else None
     salt,expected=table_row if table_row else (b'\0'*16,b'\0'*64)
     password_ok=hmac.compare_digest(digest(values.get("password",""),salt),expected) and table_row is not None
@@ -883,14 +885,26 @@ async def approve_models(req:Request):
     chosen=[v for k,v in fields.items() if k.startswith('m') and v in known][:QUEUE_PAGE]
     back='<p><a href=/approvals>Back to new models</a></p>'
     if not chosen:return page('Nothing approved',nav()+'<p>Tick at least one model.</p>'+back,400)
-    now=int(time.time())
-    kept=[a for a in keeper_file(APPROVALS,[]) if a['key'] not in chosen]
-    temporary=APPROVALS.with_suffix('.tmp')
-    temporary.write_text(json.dumps(kept+[{'key':k,'at':now} for k in chosen]))
+    audit = {
+        'at': int(time.time()),
+        'approval_id': secrets.token_hex(16),
+        'account': CONSOLE_ACCOUNT,
+        'source': 'operator_console',
+    }
+    kept = [a for a in keeper_file(APPROVALS, []) if a['key'] not in chosen]
+    temporary = APPROVALS.with_suffix('.tmp')
+    temporary.write_text(json.dumps(kept + [{'key': key, **audit} for key in chosen]))
     temporary.chmod(0o644)  # the keeper runs as another user and only reads
-    os.replace(temporary,APPROVALS)
+    os.replace(temporary, APPROVALS)
     auditlog.record(db,'models.approve',f'{len(chosen)} paid models',', '.join(chosen[:10])+(' and more' if len(chosen)>10 else ''))
-    return page('Approved',nav()+f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'+back)
+
+    logging.getLogger("uvicorn.error").info(
+        "paid_model_approval %s", json.dumps({**audit, 'keys': chosen})
+    )
+    return page('Approved', nav() +
+                f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'
+                f'<p>Approval reference <code>{audit["approval_id"]}</code></p>' + back)
+
 
 # The policy volume contains owner policy only. Client credentials stay in inventory.
 import operator_policy

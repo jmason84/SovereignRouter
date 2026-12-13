@@ -11,6 +11,15 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
   fingerprint and change time. The replaced key is kept as `<provider>.key.prev` for one undo.
 - Only `keywriter` mounts the secrets read-write. The console reaches it over a Unix socket.
 - Applying a key needs the router admin key (typed, forwarded once, not stored) or a router restart.
+- **Two-step sign-in** (Settings): optional authenticator code (RFC 6238 TOTP: SHA-1, 6 digits, 30 s, one step either side) in
+  addition to the password. Turning it on needs the password and a working code, and issues 8 one-time recovery codes shown once
+  (only their hashes are kept). A code is accepted once; wrong codes count toward the same sign-in rate limit; failures and
+  recovery-code use are in the Changes log. Turning it off needs the password and a code. If the phone and the codes are both lost,
+  delete the rows of the `totp` and `recovery` tables in `auth.sqlite` and restart. The TOTP secret sits in `auth.sqlite`, the same
+  file as the password hash (mode 600, `console-data` volume).
+- **Read-only viewer** (Settings): username `viewer`, a password the owner sets. The viewer can open every page and every change
+  request (any POST except sign-out) is refused and logged as `auth.viewer_blocked`. Not asked for a code. Changing or removing
+  the viewer ends the viewer's sessions.
 - **Console password**: change it. Recovery if lost: remove the `account` row in `auth.sqlite`
   on the `console-data` volume and restart; a new `/data/initial-password` is generated.
 

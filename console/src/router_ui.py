@@ -4,6 +4,7 @@ Reads the router inventory read-only. The one thing it can change on the router
 is a provider key, and only through the separate key writer (keywriter.py).
 """
 import asyncio
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -14,6 +15,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import struct
 import time
 from urllib.error import HTTPError, URLError
 import urllib.parse
@@ -37,7 +39,12 @@ CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY, salt BLOB, digest BL
 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT, created INTEGER, seen INTEGER);
 CREATE TABLE IF NOT EXISTS failures (at INTEGER);
 CREATE TABLE IF NOT EXISTS confirm_failures (at INTEGER);
+CREATE TABLE IF NOT EXISTS totp (id INTEGER PRIMARY KEY CHECK(id=1), secret TEXT, enabled INTEGER, last_step INTEGER);
+CREATE TABLE IF NOT EXISTS recovery (hash TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS viewer (id INTEGER PRIMARY KEY CHECK(id=1), salt BLOB, digest BLOB);
 """)
+with contextlib.suppress(sqlite3.OperationalError):
+    db.execute("ALTER TABLE sessions ADD COLUMN role TEXT DEFAULT 'owner'")
 auditlog.setup(db)
 def digest(password, salt):
     return hashlib.scrypt(password.encode(), salt=salt, n=32768, r=8, p=1, maxmem=64*1024**2)
@@ -112,6 +119,9 @@ def status_strip():
 async def headers(req, call):
     if req.url.path not in ('/login','/logout') and req.cookies.get(cookie) and time.monotonic()-HEALTH['at']>10 and session(req)[1]:
         await asyncio.to_thread(fetch_health)
+    if req.method=="POST" and req.url.path not in ("/login","/logout") and req.cookies.get(cookie) and session_role(req)=="viewer":
+        auditlog.record(db,"auth.viewer_blocked",req.url.path[:60],"A read-only viewer tried to change something",ok=False,actor="viewer")
+        return PlainTextResponse("This sign-in is read-only.",403)
     resp = await call(req)
     resp.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
     return resp
@@ -125,6 +135,44 @@ def session(req):
         db.execute("UPDATE sessions SET seen=? WHERE id=?",(now,key))
     return key,row
 
+def session_role(req):
+    key=hashlib.sha256(req.cookies.get(cookie,"").encode()).hexdigest()
+    row=db.execute("SELECT role FROM sessions WHERE id=?",(key,)).fetchone()
+    return (row[0] or 'owner') if row else None
+
+# ---- two-step sign-in (TOTP, RFC 6238: SHA-1, 6 digits, 30 s) with one-time recovery codes
+def totp_at(secret,step):
+    mac=hmac.new(base64.b32decode(secret),struct.pack('>Q',step),'sha1').digest()
+    offset=mac[-1]&15
+    return f'{(struct.unpack(">I",mac[offset:offset+4])[0]&0x7fffffff)%1_000_000:06d}'
+
+def totp_enabled():
+    row=db.execute("SELECT enabled FROM totp WHERE id=1").fetchone()
+    return bool(row and row[0])
+
+def check_totp(code,pending=False,consume=True):
+    """True when code is a current code that has not been used. A used step is never accepted again."""
+    row=db.execute("SELECT secret,enabled,last_step FROM totp WHERE id=1").fetchone()
+    if not row or bool(row[1])==pending or not re.fullmatch(r'\d{6}',(code or '').strip()):return False
+    now_step=int(time.time())//30
+    for step in (now_step,now_step-1,now_step+1):
+        if step>(row[2] or 0) and hmac.compare_digest(totp_at(row[0],step),code.strip()):
+            if consume:db.execute("UPDATE totp SET last_step=? WHERE id=1",(step,))
+            return True
+    return False
+
+def recovery_hash(code):
+    return hashlib.sha256(re.sub(r'[^0-9a-f]','',(code or '').lower()).encode()).hexdigest()
+
+def use_code(code):
+    """An authenticator code, or an unused recovery code (spent on use)."""
+    if check_totp(code):return True
+    cleaned=re.sub(r'[^0-9a-f]','',(code or '').lower())
+    if len(cleaned)==10 and db.execute("DELETE FROM recovery WHERE hash=?",(recovery_hash(code),)).rowcount:
+        auditlog.record(db,'auth.recovery_code_used','jordan','A recovery code was used to sign in; it cannot be used again.')
+        return True
+    return False
+
 async def form(req):
     if req.headers.get("origin") != origin or req.headers.get("content-type","").split(";")[0] != "application/x-www-form-urlencoded":
         return {}
@@ -137,7 +185,7 @@ async def form(req):
 
 @app.get("/login")
 def login_form():
-    return page("Sign in",'<div class=login><form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><button>Sign in</button></form></div>')
+    return page("Sign in",'<div class=login><form method=post action="/login"><label>Username<input name=username autocomplete=username required></label><label>Password<input type=password name=password autocomplete=current-password required></label><label>Authentication code <small>(only if two-step sign-in is on)</small><input name=code autocomplete=one-time-code inputmode=numeric></label><button>Sign in</button></form></div>')
 
 @app.post("/login")
 async def login(req:Request):
@@ -148,14 +196,21 @@ async def login(req:Request):
     db.execute("DELETE FROM failures WHERE at<?",(now-300,))
     if db.execute("SELECT count(*) FROM failures").fetchone()[0]>=10:
         return PlainTextResponse("Try again in five minutes",429)
-    salt,expected=db.execute("SELECT salt,digest FROM account").fetchone()
-    if not hmac.compare_digest(digest(values.get("password",""),salt),expected) or values.get("username")!="jordan":
+    username=values.get("username")
+    role='owner' if username=="jordan" else 'viewer' if username=="viewer" else None
+    table_row=db.execute("SELECT salt,digest FROM account").fetchone() if role=='owner' else db.execute("SELECT salt,digest FROM viewer").fetchone() if role=='viewer' else None
+    salt,expected=table_row if table_row else (b'\0'*16,b'\0'*64)
+    password_ok=hmac.compare_digest(digest(values.get("password",""),salt),expected) and table_row is not None
+    code_ok=True
+    if password_ok and role=='owner' and totp_enabled():
+        code_ok=use_code(values.get("code",""))
+    if not password_ok or not code_ok:
         db.execute("INSERT INTO failures VALUES(?)",(now,))
-        auditlog.record(db,"auth.sign_in_failed",detail="Wrong username or password",ok=False,actor="unknown")
+        auditlog.record(db,"auth.sign_in_failed",detail="Wrong username or password" if not password_ok else "Wrong or missing authentication code",ok=False,actor="unknown")
         return page("Sign-in failed",'<a href="/login">Try again</a>',401)
     token=secrets.token_urlsafe(32)
-    db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),secrets.token_urlsafe(32),now,now))
-    auditlog.record(db,"auth.sign_in")
+    db.execute("INSERT INTO sessions(id,csrf,created,seen,role) VALUES(?,?,?,?,?)",(hashlib.sha256(token.encode()).hexdigest(),secrets.token_urlsafe(32),now,now,role))
+    auditlog.record(db,"auth.sign_in",detail="Read-only viewer signed in" if role=='viewer' else "",actor=role if role=='viewer' else "jordan")
     resp=RedirectResponse("/",303)
     resp.set_cookie(cookie,token,max_age=43200,secure=True,httponly=True,samesite="strict",path="/")
     return resp
@@ -620,7 +675,7 @@ async def apply_now(admin_key):
 @app.get('/settings')
 async def settings_screen(req:Request):
     if not private(req):return signin()
-    return page('Settings',nav('/settings')+'<h2><a href=/settings/keys>API keys</a></h2><p>Add or replace the keys for inference providers.</p><h2><a href=/settings/password>Console password</a></h2><p>Change the password for this console.</p>')
+    return page('Settings',nav('/settings')+'<h2><a href=/settings/keys>API keys</a></h2><p>Add or replace the keys for inference providers.</p><h2><a href=/settings/password>Console password</a></h2><p>Change the password for this console.</p><h2><a href=/settings/two-step>Two-step sign-in</a></h2><p>Ask for an authenticator code as well as the password.</p><h2><a href=/settings/viewer>Read-only viewer</a></h2><p>Let a second person look at everything and change nothing.</p>')
 
 @app.get('/settings/keys')
 async def keys_screen(req:Request):
@@ -1625,3 +1680,114 @@ async def help_screen(req:Request):
           '<a href="https://github.com/jmason84/sovereignrouter/blob/main/docs/ROUTING-PRINCIPLES.md">routing principles</a>.</p>')
     recovery='<p>Lost the console password: remove the <code>account</code> row in <code>auth.sqlite</code> on the <code>console-data</code> volume and restart; a new <code>/data/initial-password</code> is generated.</p>'
     return page('Help',nav('/help')+'<h2>First-run checklist</h2>'+checklist+'<h2>Where things are</h2>'+where+'<h2>Words used here</h2>'+words+'<h2>Recovery and documents</h2>'+recovery+docs)
+
+
+# ---------------------------------------------------------------- two-step sign-in and read-only viewer
+def owner_only(req):
+    """None for the owner; a response for anyone else (a viewer is also stopped by the POST filter)."""
+    return None if session_role(req)=='owner' else PlainTextResponse('Only the owner can change this.',403)
+
+@app.get('/settings/two-step')
+async def two_step_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    if totp_enabled():
+        remaining=db.execute("SELECT count(*) FROM recovery").fetchone()[0]
+        body=f"""<p>Two-step sign-in is <strong>on</strong>. {remaining} recovery codes left.</p>
+        <form method=post action=/settings/two-step/disable>{hidden(row[0])}{PASSWORD_FIELD}
+        <label>Authenticator code or a recovery code<input name=code autocomplete=one-time-code required></label><button>Turn two-step sign-in off</button></form>
+        <p>Lost both the phone and the recovery codes: on the router host remove the rows from the <code>totp</code> and <code>recovery</code>
+        tables in <code>auth.sqlite</code> on the <code>console-data</code> volume, then restart the console.</p>"""
+    else:
+        body=f"""<p>Two-step sign-in is <strong>off</strong>. Turning it on asks for a 6-digit code from an authenticator app (any app that supports
+        time-based codes) every time you sign in. The read-only viewer is not asked.</p>
+        <form method=post action=/settings/two-step/start>{hidden(row[0])}{PASSWORD_FIELD}<button>Start setup</button></form>"""
+    return page('Two-step sign-in',nav('/settings')+body)
+
+@app.post('/settings/two-step/start')
+async def two_step_start(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    if owner_only(req):return owner_only(req)
+    _,csrf,fields=signed
+    failed=password_problem(confirm_password(fields.get('password','')),'/settings/two-step')
+    if failed:return failed
+    if totp_enabled():return page('Two-step sign-in',nav('/settings')+'<p>Already on.</p>',400)
+    secret=base64.b32encode(os.urandom(20)).decode().rstrip('=')
+    secret+='='*(-len(secret)%8)
+    db.execute("INSERT OR REPLACE INTO totp(id,secret,enabled,last_step) VALUES(1,?,0,0)",(secret,))
+    shown=secret.rstrip('=')
+    uri='otpauth://totp/Sovereign%20Router:jordan?secret='+shown+'&issuer=Sovereign%20Router'
+    return page('Two-step sign-in',nav('/settings')+f"""<p>In your authenticator app add a new account by typing this key (time-based, 6 digits, 30 seconds). It is shown only now.</p>
+    <p><code>{escape(shown)}</code></p><p><small>Or open this link on the phone: {escape(uri)}</small></p>
+    <form method=post action=/settings/two-step/enable>{hidden(csrf)}<label>The 6-digit code it shows<input name=code inputmode=numeric autocomplete=one-time-code required></label><button>Turn on</button></form>""")
+
+@app.post('/settings/two-step/enable')
+async def two_step_enable(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    if owner_only(req):return owner_only(req)
+    if not check_totp(signed[2].get('code',''),pending=True):
+        auditlog.record(db,'auth.two_step_enable','jordan','Setup code did not match',ok=False)
+        return page('Two-step sign-in',nav('/settings')+'<p>That code did not match. Nothing was turned on. <a href=/settings/two-step>Start again</a></p>',400)
+    codes=[f'{secrets.token_hex(5)}' for _ in range(8)]
+    db.execute("UPDATE totp SET enabled=1 WHERE id=1")
+    db.execute("DELETE FROM recovery")
+    for c in codes:db.execute("INSERT INTO recovery VALUES(?)",(recovery_hash(c),))
+    auditlog.record(db,'auth.two_step_enable','jordan','Two-step sign-in turned on; 8 recovery codes issued.')
+    shown=''.join(f'<li><code>{c[:5]}-{c[5:]}</code></li>' for c in codes)
+    return page('Two-step sign-in',nav('/settings')+f'<p>Two-step sign-in is on. Save these recovery codes somewhere safe. Each works once, and they are not shown again.</p><ul>{shown}</ul>')
+
+@app.post('/settings/two-step/disable')
+async def two_step_disable(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    if owner_only(req):return owner_only(req)
+    fields=signed[2]
+    failed=password_problem(confirm_password(fields.get('password','')),'/settings/two-step')
+    if failed:return failed
+    if not use_code(fields.get('code','')):
+        auditlog.record(db,'auth.two_step_disable','jordan','Code did not match',ok=False)
+        return page('Two-step sign-in',nav('/settings')+'<p>That code did not match. Nothing changed.</p>',400)
+    db.execute("DELETE FROM totp");db.execute("DELETE FROM recovery")
+    auditlog.record(db,'auth.two_step_disable','jordan','Two-step sign-in turned off.')
+    return page('Two-step sign-in',nav('/settings')+'<p>Two-step sign-in is off.</p>')
+
+@app.get('/settings/viewer')
+async def viewer_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    exists=db.execute("SELECT 1 FROM viewer").fetchone()
+    intro='<p>A viewer signs in with the username <code>viewer</code> and the password you set here. They can open every page and change nothing: every change, key, client or rule request is refused. They are not asked for a code.</p>'
+    form_=f"""<form method=post action=/settings/viewer/set>{hidden(row[0])}{PASSWORD_FIELD}
+    <label>Viewer password (12 characters or more)<input type=password name=new autocomplete=new-password minlength=12 required></label>
+    <button>{"Change the viewer password" if exists else "Create the viewer"}</button></form>"""
+    remove=f"""<form method=post action=/settings/viewer/remove>{hidden(row[0])}{PASSWORD_FIELD}<button>Remove the viewer</button></form>""" if exists else ''
+    return page('Read-only viewer',nav('/settings')+intro+f'<p>Viewer: <strong>{"exists" if exists else "not set up"}</strong>.</p>'+form_+remove)
+
+@app.post('/settings/viewer/set')
+async def viewer_set(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    if owner_only(req):return owner_only(req)
+    fields=signed[2]
+    failed=password_problem(confirm_password(fields.get('password','')),'/settings/viewer')
+    if failed:return failed
+    new=fields.get('new','')
+    if len(new)<12:return page('Read-only viewer',nav('/settings')+'<p>The viewer password must be 12 characters or more.</p>',400)
+    salt=os.urandom(16)
+    db.execute("INSERT OR REPLACE INTO viewer(id,salt,digest) VALUES(1,?,?)",(salt,digest(new,salt)))
+    db.execute("DELETE FROM sessions WHERE role='viewer'")
+    auditlog.record(db,'auth.viewer_set','viewer','Read-only viewer created or password changed; viewer sessions ended.')
+    return page('Read-only viewer',nav('/settings')+'<p>Saved. The viewer can sign in as <code>viewer</code> with that password.</p>')
+
+@app.post('/settings/viewer/remove')
+async def viewer_remove(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    if owner_only(req):return owner_only(req)
+    failed=password_problem(confirm_password(signed[2].get('password','')),'/settings/viewer')
+    if failed:return failed
+    db.execute("DELETE FROM viewer");db.execute("DELETE FROM sessions WHERE role='viewer'")
+    auditlog.record(db,'auth.viewer_remove','viewer','Read-only viewer removed.')
+    return page('Read-only viewer',nav('/settings')+'<p>The viewer is removed and signed out.</p>')

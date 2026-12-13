@@ -62,6 +62,12 @@ class ClientPolicy:
     previous_key_sha256: Optional[str] = None
     previous_key_expires_at: Optional[float] = None
 
+    # Exact registry route IDs excluded for this client, including pins and spillway.
+    excluded_models: tuple[str, ...] = ()
+
+    def model_allowed(self, model_id: str) -> bool:
+        return model_id not in self.excluded_models
+
     def lane_allowed(self, lane: str) -> bool:
         return lane in self.lanes
 
@@ -117,6 +123,15 @@ class ClientStore:
         return self.clients.get(client_id)
 
 
+def _parse_excluded_models(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item or item != item.strip()
+        for item in value
+    ):
+        raise ValueError("excluded_models must be a list of nonempty model IDs")
+    return tuple(dict.fromkeys(value))
+
+
 def load_clients(path: str | Path) -> ClientStore:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     store = ClientStore(admin_key_sha256=data.get("admin_key_sha256"))
@@ -134,6 +149,7 @@ def load_clients(path: str | Path) -> ClientStore:
             disabled=bool(raw.get("disabled", False)),
             previous_key_sha256=raw.get("previous_key_sha256"),
             previous_key_expires_at=raw.get("previous_key_expires_at"),
+            excluded_models=_parse_excluded_models(raw.get("excluded_models", [])),
         )
         store.clients[policy.id] = policy
     return store

@@ -100,14 +100,17 @@ def test_retest_renews_but_keeps_hand_set_scores(files, monkeypatch):
     assert old["verified_until"] > soon
 
 
-def test_paid_models_wait_for_approval_and_are_tested_once(files, monkeypatch):
+@pytest.mark.parametrize("audit", [{}, {
+    "approval_id": "0" * 32, "account": "jordan", "source": "operator_console",
+}])
+def test_paid_models_wait_for_approval_and_are_tested_once(files, monkeypatch, audit):
     calls = []
     monkeypatch.setattr(keeper, "measure", lambda item, keys, grade=None: calls.append(item["id"]) or
                         {"tooling": 4, "chat": 4, "latency": 1, "spent": 0.1})
     monkeypatch.setattr(keeper, "NEW_FREE_PER_RUN", 0)
     keeper.run_daily(scan=lambda: None, catalog={})
     assert calls == [] and keeper.run_approvals() is None
-    (files / "approvals.json").write_text(json.dumps([{"key": "openrouter|vendor/priced", "at": 1}]))
+    (files / "approvals.json").write_text(json.dumps([{"key": "openrouter|vendor/priced", "at": 1, **audit}]))
     keeper.run_approvals()
     keeper.run_approvals()
     assert calls == ["openrouter/priced"]

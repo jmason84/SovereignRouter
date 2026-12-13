@@ -70,3 +70,43 @@ def test_rejected_pin_with_stream_flag(client, app, stream):
     r = client.post("/v1/chat/completions", json=chat_body("hello", model=MODEL, stream=stream),
                     headers=auth("hermes"))
     assert r.status_code == 403
+
+
+INCIDENT_MODEL = "unorouter/gemini-3.6-flash"
+
+
+@pytest.mark.parametrize("path", ["/v1/shadow", "/v1/chat/completions"])
+def test_actual_incident_route_rejected_before_provider_selection(client, app, path):
+    assert app.state.registry.get(INCIDENT_MODEL) is not None
+    policy = app.state.clients.get("hermes")
+    policy.lanes = (*policy.lanes, "public-only-free")
+    policy.excluded_models = (INCIDENT_MODEL,)
+    response = client.post(path, json=chat_body("Public synthetic fixture", model=INCIDENT_MODEL),
+                           headers=auth("hermes"))
+    assert response.status_code == 403
+    assert "client_model_excluded" in response.text
+
+
+def test_all_models_excluded_even_after_spillway(client, app):
+    policy = app.state.clients.get("hermes")
+    policy.excluded_models = tuple(e.id for e in app.state.registry.entries)
+    response = client.post("/v1/shadow", json=chat_body("Synthetic fixture"),
+                           headers=auth("hermes"))
+    assert response.status_code == 200
+    assert response.json()["candidates"] == []
+    assert response.json()["would_route_to"] is None
+    other = client.post("/v1/shadow", json=chat_body("Synthetic fixture"),
+                        headers=auth("n8n"))
+    assert other.status_code == 200
+    assert other.json()["candidates"]
+
+
+def test_incident_route_skipped_on_auto_selection(client, app):
+    app.state.clients.get("hermes").excluded_models = (INCIDENT_MODEL,)
+    response = client.post("/v1/shadow", json=chat_body("Synthetic fixture"),
+                           headers=auth("hermes"))
+    assert response.status_code == 200
+    body = response.json()
+    assert any(x["model"] == INCIDENT_MODEL and x["reason"] == "client_model_excluded"
+               for x in body["skipped"])
+    assert all(x["model"] != INCIDENT_MODEL for x in body["candidates"])

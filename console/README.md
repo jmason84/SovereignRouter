@@ -136,3 +136,13 @@ never stored.
 - **Alerts**: the alerts the router raised (1, 7 or 30 days). Viewing does not count as the alert-chain check.
 - **Traces**: the latest 100 routing decisions in the last 24 h, filter by client, route or failures only. Held in the
   gateway's in-memory ring, so a gateway restart clears it.
+
+## Navigation, setup checklist and Help
+
+- Navigation is grouped on every page: **Monitor** (Dashboard, Health, Alerts, Traces, Changes, Observability), **Routing**
+  (Providers, Models, Rules, Pricing, Route review, Awaiting approval), **Access** (Clients) and **System** (Settings,
+  Backup, Capabilities, Help). Below 60 rem it collapses to a **Menu** button. It is a CSS-only checkbox because the
+  console's CSP allows no scripts, and it works from the keyboard.
+- The dashboard shows a **Get set up** card until a provider key is saved, models are on, a client exists and the alert
+  chain is polled. **Help** has the same checklist, a "where is it" table, the words used (lane, alert only, resting,
+  sensitive wall), password recovery and links to the repository documents.

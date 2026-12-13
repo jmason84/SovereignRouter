@@ -29,6 +29,9 @@ Gateway admin read views (no routing change): `GET /admin/health` (per-route res
 `GET /admin/traces` (recent routing decisions, scalars only) and `GET /admin/alerts/recent` (alert history that does not
 count as the alert-chain heartbeat). Console Health, Alerts and Traces pages use them. See `console/README.md`.
 
+Console navigation and help (no gateway change): grouped navigation (Monitor, Routing, Access, System) on every page, a
+Menu button on narrow screens, a first-run "Get set up" card on the dashboard and a Help page. See `console/README.md`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

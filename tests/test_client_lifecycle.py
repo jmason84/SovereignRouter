@@ -7,7 +7,7 @@ import hashlib
 import time
 
 from conftest import RAW_KEYS, auth, chat_body
-from clients import ClientPolicy, ClientStore, sha256_hex
+from clients import ClientPolicy, ClientStore, sha256_hex, load_clients
 
 
 def _store(**overrides):
@@ -93,6 +93,7 @@ def test_gateway_reads_writer_output(monkeypatch, tmp_path, client, app):
     original["comment"] = "keep me"
     original["clients"][1]["premium_monthly_alert_usd"] = 20.0
     original["clients"][1]["unknown_future_field"] = {"x": 1}
+    original["clients"][0]["excluded_models"] = ["unorouter/gemini-3.6-flash"]
     clients_file.write_text(json.dumps(original))
     clients_file.chmod(0o644)
 
@@ -139,6 +140,12 @@ def test_gateway_reads_writer_output(monkeypatch, tmp_path, client, app):
     # untouched clients and the admin key still work throughout
     assert client.post("/v1/shadow", json=chat_body("hi"), headers=auth("hermes")).status_code == 200
     assert client.get("/admin/clients", headers=auth("admin")).status_code == 200
+
+    # The existing client exclusion survives unrelated writes and reloads.
+    assert load_clients(clients_file).get("hermes").excluded_models == ("unorouter/gemini-3.6-flash",)
+    assert app.state.clients.get("hermes").excluded_models == ("unorouter/gemini-3.6-flash",)
+    excluded = client.post("/v1/shadow", json=chat_body("Synthetic fixture", model="unorouter/gemini-3.6-flash"), headers=auth("hermes"))
+    assert excluded.status_code == 403 and "client_model_excluded" in excluded.text
 
     # the console's test and last-used calls work through the same path
     test = clientwriter.handle({"op": "test", "id": "hermes", "admin_key": admin})

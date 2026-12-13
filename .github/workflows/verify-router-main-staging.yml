@@ -1,0 +1,90 @@
+name: Sovereign Router main staging
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Stage ${{ matrix.name }}
+    if: github.head_ref == 'verify/router-main-staging-20261213' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pr-57
+            sha: cc0e534c3468559b2d65bc3d99e80f9f64c03d0a
+            replay: false
+            catalog: false
+          - name: pr-58
+            sha: 75979c945573b8d469d8685169771630e8626a8f
+            replay: true
+            catalog: false
+          - name: pr-59
+            sha: a2f806366cc257a298212beef6515cd4f046cf68
+            replay: false
+            catalog: true
+          - name: combined
+            sha: fa3d0afb211c11e95458c7b1faabd3c0df69749e
+            replay: true
+            catalog: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r src/requirements.txt pytest
+      - name: Run unmodified full suite with native Unix sockets
+        run: python -m pytest tests/ -q
+      - name: Run strict rules-only and TF-IDF replays
+        if: matrix.replay
+        run: |
+          python tools/router_research/replay_golden.py . /tmp/router-rules.json --strict
+          python tools/router_research/replay_golden.py . /tmp/router-tfidf.json --strict --local-sidecar
+      - name: Build gateway and console images locally
+        run: |
+          docker build -t router-staging-gateway:local src
+          docker build --pull=false --network=none --build-arg GATEWAY_IMAGE=router-staging-gateway:local -f console/Dockerfile -t router-staging-console:local .
+          docker image inspect --format '{{.Id}}' router-staging-gateway:local router-staging-console:local
+      - name: Smoke test the packaged console with egress blocked
+        env:
+          CHECK_OPENROUTER_CATALOG: ${{ matrix.catalog }}
+        run: |
+          docker run --rm -i --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --workdir /console --env UI_DATA=/tmp --env METRICS_SAMPLE_SECONDS=0 --env CHECK_OPENROUTER_CATALOG --entrypoint python router-staging-console:local - <<'PY'
+          import os
+          from pathlib import Path
+          from fastapi.testclient import TestClient
+          import router_ui
+
+          assert Path(router_ui.__file__).resolve() == Path("/console/router_ui.py")
+          origin = "https://router.launchcollective.org"
+          with TestClient(router_ui.app, base_url=origin) as client:
+              response = client.get("/catalog", follow_redirects=False)
+              assert response.status_code == 303, response.status_code
+              password = Path("/tmp/initial-password").read_text().strip()
+              response = client.post("/login", headers={"origin": origin},
+                                     data={"username": "jordan", "password": password},
+                                     follow_redirects=False)
+              assert response.status_code == 303, response.status_code
+              if os.environ["CHECK_OPENROUTER_CATALOG"] == "true":
+                  import openrouter_catalog
+                  assert Path(openrouter_catalog.__file__).resolve() == Path("/console/openrouter_catalog.py")
+                  router_ui.inventory = lambda _: []
+                  router_ui.fetch_openrouter_catalog = lambda: {
+                      "vendor/model:batch": {
+                          "id": "vendor/model:batch", "context_length": 8192,
+                          "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+                          "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+                      }
+                  }
+                  response = client.get("/catalog?provider=openrouter")
+                  assert response.status_code == 200, response.status_code
+                  assert "Showing 1" in response.text and "Requires Batch API" in response.text
+          print("Packaged console imported, redirected anonymous access, and accepted the disposable owner login.")
+          PY

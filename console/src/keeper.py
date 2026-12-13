@@ -552,6 +552,25 @@ def wizard_candidates(request, models, keys, report):
     return found
 
 
+def remove_provider_routes(request, report):
+    """Switch off every route of one provider. Nothing is deleted: each route stays in the registry
+    (and in the backup taken first) with enabled=false, so switching one back on is a one-line edit."""
+    provider = request.get('provider')
+    if provider not in providers.BUILTIN + tuple(providers.load_custom(KEY_DIR)):
+        report['errors'].append({'id': str(provider)[:40], 'error': 'unknown provider'})
+        return
+    switched = []
+
+    def change(models):
+        for m in models:
+            if m.get('provider') == provider and m.get('enabled', True):
+                m['enabled'] = False
+                switched.append(m['id'])
+    update_registry(change)
+    report.setdefault('removed', []).append({'id': provider, 'routes_switched_off': len(switched)})
+    log(f'removed provider {provider}: switched off {len(switched)} routes')
+
+
 def run_wizard(grader=grade):
     """Test and add the models ticked in the console's provider wizard. Each
     request is recorded before its tests run, so a request is never paid for twice."""
@@ -567,6 +586,10 @@ def run_wizard(grader=grade):
     for request in waiting:
         state['wizard'][request['id']] = request.get('at')
         write_json(DATA / 'state.json', state)
+        if request.get('op') == 'remove_provider':
+            guarded(report, f"remove/{request.get('provider')}", lambda: remove_provider_routes(request, report))
+            write_json(DATA / 'last-wizard.json', report)
+            continue
         found = wizard_candidates(request, registry_models(), keys, report)
         write_json(DATA / 'last-wizard.json', report)
         for c in found:

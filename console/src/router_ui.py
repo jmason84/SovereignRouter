@@ -397,7 +397,7 @@ async def providers(req:Request):
     <input type=hidden name=csrf value="{row[0]}"><label>Provider <select name=provider>{options}</select></label>
     <label>Provider API key<input required type=password name=key autocomplete=off></label>
     <p>The key is used once to list models. This check makes no inference request and saves no key.</p><button>Test and discover models</button></form>"""
-    return page('Providers',nav('/providers')+'<p><a href=/providers/wizard>Add a provider and choose its models</a> | <a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
+    return page('Providers',nav('/providers')+'<p><a href=/providers/wizard>Add a provider and choose its models</a> | <a href=/providers/remove>Remove a provider</a> | <a href=/catalog>Browse public model catalogs</a></p>'+table(['Provider','Public catalog (models.dev)','Configured routes','Enabled routes','Lanes'],rows)+probe)
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):
@@ -779,9 +779,9 @@ def run_summary(title,report):
     state='finished' if report.get('finished') else 'still running'
     outcomes=(('added','Switched on'),('renewed','Re-tested, renewed'),('not_renewed','Re-test inconclusive'),
               ('rejected','Failed the tests'),('inconclusive','Too few answers'),('unreachable','Did not answer'),
-              ('deferred','Waiting'),('skipped','Skipped'),('errors','Error'))
+              ('deferred','Waiting'),('skipped','Skipped'),('removed','Provider switched off'),('errors','Error'))
     rows=[(r['id'],label,r.get('tooling','—'),r.get('chat','—'),r.get('code','—'),r.get('reasoning','—'),
-           r.get('why') or r.get('unreachable') or r.get('error') or '')
+           r.get('why') or r.get('unreachable') or r.get('error') or (f"{r['routes_switched_off']} routes switched off" if 'routes_switched_off' in r else ''))
           for name,label in outcomes for r in report.get(name,[])]
     counts=', '.join(f'{len(report.get(name,[]))} {label.lower()}' for name,label in outcomes if report.get(name)) or 'nothing to do yet'
     return (f'<h2>{title}</h2><p>Started {when}, {state}: {escape(counts)}. Paid test spend about ${report.get("spent",0):.2f}.</p>'
@@ -1384,3 +1384,77 @@ async def wizard_add(req:Request):
     auditlog.record(db,'models.wizard_queue',entry['provider'],f'{len(rows)} models queued for testing: '+', '.join(r['model'] for r in rows[:8])+(' and more' if len(rows)>8 else ''))
     wizard_sessions.pop(context[2].get('t',''),None)
     return page('Queued',nav('/providers')+f'<p>{len(rows)} models queued for {escape(entry["provider"])}. Testing starts within a minute; progress shows under "Last wizard run" on <a href=/providers/wizard>Add a provider</a>. Passing models are switched on automatically.</p>')
+
+
+# ---------------------------------------------------------------- remove a provider
+# Reversible by design: the provider's routes are switched off (never deleted; the keeper backs the
+# registry up first) and its key moves to <provider>.key.prev. A custom provider's definition is only
+# dropped when "forget" is ticked. The owner types the provider name to confirm.
+async def removable():
+    listed=await asyncio.to_thread(keywriter,{'op':'list'})
+    if not listed.get('ok'):return None,listed
+    try:models=inventory('registry')
+    except (OSError,ValueError,KeyError):models=[]
+    on=Counter(m['provider'] for m in models if m.get('enabled',True))
+    total=Counter(m['provider'] for m in models)
+    rows=[]
+    for k in listed['keys']:
+        if k['saved'] or total[k['provider']] or k.get('custom'):
+            rows.append({'provider':k['provider'],'custom':bool(k.get('custom')),'saved':k['saved'],'routes':total[k['provider']],'enabled':on[k['provider']]})
+    return rows,None
+
+@app.get('/providers/remove')
+async def remove_screen(req:Request,provider:str=''):
+    row=private(req)
+    if not row:return signin()
+    rows,err=await removable()
+    if err:return page('Remove a provider',nav('/providers')+f'<p>{escape(problem(err))}</p>',503)
+    chosen=next((r for r in rows if r['provider']==provider),None)
+    intro=('<p>Removing a provider switches off every route it has and takes its key out of service. Nothing is deleted: '
+           'the routes stay in the registry, switched off, and the key is kept as the previous key so it can be put back. '
+           'Clients that use those routes fall through to the next candidate in their lanes. Requests are never blocked by this page.</p>')
+    table_rows=[(r['provider'],'Custom' if r['custom'] else 'Built in','Saved' if r['saved'] else 'None',r['routes'],r['enabled']) for r in rows]
+    listing=table(['Provider','Kind','Key','Routes','Enabled routes'],table_rows,'No provider has a key or routes.')
+    options=''.join(f'<option value="{escape(r["provider"])}"{" selected" if chosen and r["provider"]==provider else ""}>{escape(r["provider"])}</option>' for r in rows)
+    form=f"""<h2>Remove one provider</h2><form method=post action=/providers/remove>{hidden(row[0])}
+    <label>Provider <select name=provider required><option value="">Choose a provider</option>{options}</select></label>
+    <label>Type the provider name to confirm<input name=confirm autocomplete=off required></label>
+    <label><input type=checkbox name=forget value=1> Also forget a custom provider's definition (its name and base URL)</label>
+    <label>Router admin key (optional, applies the change right away){ADMIN_FIELD}</label>
+    <button>Remove this provider</button></form>"""
+    return page('Remove a provider',nav('/providers')+intro+listing+form)
+
+@app.post('/providers/remove')
+async def remove_provider(req:Request):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    _,_,fields=signed
+    name=fields.get('provider','')
+    back=lambda text,status=400:page('Remove a provider',nav('/providers')+f'<p>{escape(text)}</p><p><a href=/providers/remove>Back</a></p>',status)
+    rows,err=await removable()
+    if err:return back(problem(err),503)
+    chosen=next((r for r in rows if r['provider']==name),None)
+    if not chosen:return back('Choose a provider from the list.')
+    if fields.get('confirm','').strip()!=name:
+        auditlog.record(db,'key.provider_remove',name,'Not confirmed: the typed name did not match',ok=False)
+        return back('The name you typed does not match. Nothing was changed.')
+    forget=fields.get('forget')=='1' and chosen['custom']
+    done=await asyncio.to_thread(keywriter,{'op':'provider_remove','provider':name,'forget':forget})
+    if not done.get('ok'):
+        auditlog.record(db,'key.provider_remove',name,problem(done),ok=False)
+        return back(problem(done))
+    queued=False
+    if chosen['enabled']:
+        request={'id':secrets.token_hex(8),'at':int(time.time()),'op':'remove_provider','provider':name}
+        pending=[q for q in keeper_file(WIZARD_REQUESTS,[]) if isinstance(q,dict)][-49:]+[request]
+        temporary=WIZARD_REQUESTS.with_suffix('.tmp')
+        temporary.write_text(json.dumps(pending))
+        temporary.chmod(0o644)
+        os.replace(temporary,WIZARD_REQUESTS)
+        queued=True
+    auditlog.record(db,'key.provider_remove',name,f'Key taken out of service{" and custom definition forgotten" if forget else ""}.'+(f' {chosen["enabled"]} enabled routes queued to be switched off.' if queued else ' No enabled routes.'))
+    admin=fields.get('admin_key','').strip()
+    applied=await apply_now(admin) if admin else 'The key change takes effect at the next router reload or restart.'
+    routes=f'The keeper switches off {chosen["enabled"]} enabled routes within a minute (see "Last wizard run" on <a href=/providers/wizard>Add a provider</a>); the registry is backed up first and nothing is deleted.' if queued else 'It had no enabled routes.'
+    return page('Provider removed',nav('/providers')+f'<p>{escape(name)} is removed from service. {routes}</p><p>{escape(applied)}</p>'
+                +'<p>To put it back: save its key again on <a href=/settings/keys>API keys</a> (or restore the previous key) and switch the routes back on.</p>')

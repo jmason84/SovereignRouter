@@ -21,6 +21,10 @@ review the estimated test cost, and the keeper tests and adds those that pass. T
 longer a limit: custom definitions live in `providers.json` beside the key files, written only by `keywriter`. See
 `console/README.md`.
 
+Console remove-provider action (no gateway or routing change): Providers > "Remove a provider". The key moves to
+`<provider>.key.prev` (restorable from API keys), the keeper switches off the provider's routes (nothing deleted, registry
+backed up first), and a custom provider's definition is dropped only on request. See `console/README.md`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

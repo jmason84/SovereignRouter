@@ -286,3 +286,90 @@ def test_policy_empty_states(console):
     sign_in(client)
     text = client.get("/policy").text
     assert "No cost warnings set yet" in text or "<td>" in text
+
+
+def test_openrouter_catalog_reports_registry_status_and_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("UI_DATA", str(tmp_path))
+    (tmp_path / "initial-password").write_text(PASSWORD)
+    sys.modules.pop("router_ui", None)
+    import router_ui as ui
+
+    client = TestClient(ui.app, base_url=ORIGIN)
+    monkeypatch.setattr(ui, 'inventory', lambda name: [
+        {'provider': 'openrouter', 'model': 'author/enabled', 'id': 'openrouter/enabled'},
+        {'provider': 'openrouter', 'model': 'author/disabled', 'id': 'openrouter/disabled',
+         'enabled': False},
+    ])
+    cards = {name: {'name': '<Model>', 'pricing': {'prompt': '0.000000021', 'completion': '-1'},
+                    'supported_parameters': ['tools']}
+             for name in ('author/enabled', 'author/disabled', 'author/catalog')}
+    monkeypatch.setattr(ui, 'fetch_openrouter_catalog', lambda: cards)
+
+    assert client.get('/catalog?provider=openrouter', follow_redirects=False).status_code == 303
+    assert post(client, "/login", {"username": "jordan", "password": PASSWORD}).status_code == 303
+    response = client.get('/catalog?provider=openrouter')
+    assert response.status_code == 200
+    for value in ('3 public listings', 'Enabled', 'Disabled', 'Catalog only', '0.021', '&lt;Model&gt;'):
+        assert value in response.text
+    filtered = client.get('/catalog?provider=openrouter&q=AUTHOR%2FDISABLED')
+    assert 'Showing 1' in filtered.text
+    assert 'author/catalog' not in filtered.text
+
+    def unavailable():
+        raise OSError('provider unavailable')
+
+    monkeypatch.setattr(ui, 'fetch_openrouter_catalog', unavailable)
+    ui.openrouter_catalog_cache['until'] = 0
+    assert 'Showing the last successful listing' in client.get('/catalog?provider=openrouter').text
+    ui.openrouter_catalog_cache.clear()
+    assert client.get('/catalog?provider=openrouter').status_code == 503
+
+
+def test_paid_approval_persists_safe_batch_correlation(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("UI_DATA", str(tmp_path))
+    monkeypatch.setenv("KEEPER_DATA", str(tmp_path))
+    approvals = tmp_path / "approvals.json"
+    monkeypatch.setenv("KEEPER_APPROVALS", str(approvals))
+    (tmp_path / "initial-password").write_text(PASSWORD)
+    (tmp_path / "queue.json").write_text(json.dumps([{"key": "openrouter|v/one"}, {"key": "openrouter|v/two"}]))
+    legacy = {"key": "openrouter|v/legacy", "at": 1}
+    approvals.write_text(json.dumps([legacy]))
+    sys.modules.pop("router_ui", None)
+    import router_ui as ui
+
+    client = TestClient(ui.app, base_url=ORIGIN)
+    fields = {"m0": "openrouter|v/one", "m1": "openrouter|v/two"}
+    assert post(client, "/approvals", fields).status_code == 303
+    assert post(client, "/login", {"username": "jordan", "password": PASSWORD}).status_code == 303
+    csrf = ui.db.execute("SELECT csrf FROM sessions").fetchone()[0]
+    assert post(client, "/approvals", {**fields, "csrf": "bad"}).status_code == 403
+    assert post(client, "/approvals", {**fields, "csrf": csrf}, origin="https://evil.example").status_code == 403
+    viewer_password = "viewer-test-password-1"
+    assert post(client, "/settings/viewer/set", {
+        "csrf": csrf, "password": PASSWORD, "new": viewer_password,
+    }).status_code == 200
+    viewer = TestClient(ui.app, base_url=ORIGIN)
+    assert post(viewer, "/login", {"username": "viewer", "password": viewer_password}).status_code == 303
+    viewer_csrf = ui.db.execute("SELECT csrf FROM sessions WHERE role='viewer'").fetchone()[0]
+    assert post(viewer, "/approvals", {**fields, "csrf": viewer_csrf}).status_code == 403
+    assert json.loads(approvals.read_text()) == [legacy]
+
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        response = post(client, "/approvals", {**fields, "csrf": csrf})
+    assert response.status_code == 200
+    preserved, first, second = json.loads(approvals.read_text())
+    assert preserved == legacy
+    assert [first["key"], second["key"]] == ["openrouter|v/one", "openrouter|v/two"]
+    assert first["at"] == second["at"]
+    reference = first["approval_id"]
+    assert re.fullmatch("[0-9a-f]{32}", reference)
+    assert reference == second["approval_id"] and reference in response.text
+    assert first["account"] == second["account"] == "jordan"
+    assert first["source"] == second["source"] == "operator_console"
+    assert len([r for r in caplog.records if "paid_model_approval" in r.message]) == 1
+    assert reference in caplog.text and first["key"] in caplog.text and second["key"] in caplog.text
+    assert ui.db.execute("SELECT actor, ok FROM audit WHERE action='models.approve'").fetchall() == [
+        ("jordan", 1),
+    ]
+    for secret in (PASSWORD, csrf, client.cookies.get("__Host-router")):
+        assert secret not in approvals.read_text() and secret not in caplog.text

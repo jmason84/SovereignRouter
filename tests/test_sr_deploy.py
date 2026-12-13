@@ -24,6 +24,12 @@ case "$1" in
       if [[ "$*" == *"gateway.image.override"* ]]; then
         f=$(printf '%s\n' "$@" | grep gateway.image.override); echo "$(grep -o 'image: .*' "$f" | cut -d' ' -f2)" > "$FAKE_DIR/gw.image"
       else echo "$CONSOLE_IMAGE" > "$FAKE_DIR/con.image"; fi
+      if [[ "$*" == *"gateway.image.override"* ]]; then
+        if [ -f "$FAKE_DIR/fail.gw.up" ] && [ "$(cat "$FAKE_DIR/gw.image")" = "$NEW_G" ]; then exit 1; fi
+      else
+        if [ -f "$FAKE_DIR/fail.con.up" ]; then rm "$FAKE_DIR/fail.con.up"; exit 1; fi
+        if [ -f "$FAKE_DIR/bad.console" ]; then echo unhealthy > "$FAKE_DIR/health.con"; fi
+      fi
       # new gateway image is unhealthy when the test says so
       if [ -f "$FAKE_DIR/bad.gateway" ] && [ "$(cat "$FAKE_DIR/gw.image")" = "$NEW_G" ]; then echo unhealthy > "$FAKE_DIR/health.gw"; else echo healthy > "$FAKE_DIR/health.gw"; fi
     fi ;;
@@ -99,6 +105,27 @@ def test_manual_rollback_after_apply(env):
     r = run((e,), "rollback", stamp="2")
     assert r.returncode == 0, r.stdout + r.stderr
     assert (fake / "gw.image").read_text().strip() == OLD_G
+
+
+@pytest.mark.parametrize("failed_service", ["gw", "con"])
+def test_compose_up_error_restores_both_images(env, failed_service):
+    e, fake, release, root = env
+    (fake / f"fail.{failed_service}.up").touch()
+    r = run((e,), "apply", str(release))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert (fake / "gw.image").read_text().strip() == OLD_G
+    assert (fake / "con.image").read_text().strip() == OLD_C
+    assert (root / "releases" / "1" / "status").read_text().strip() == "rolled-back"
+
+
+def test_manual_rollback_reports_failed_health(env):
+    e, fake, release, root = env
+    assert run((e,), "apply", str(release)).returncode == 0
+    (fake / "bad.console").touch()
+    r = run((e,), "rollback")
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert (root / "releases" / "1" / "status").read_text().strip() == "rollback-failed"
+
 
 
 def test_rejects_unpinned_images(env):

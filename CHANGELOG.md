@@ -32,6 +32,10 @@ count as the alert-chain heartbeat). Console Health, Alerts and Traces pages use
 Console navigation and help (no gateway change): grouped navigation (Monitor, Routing, Access, System) on every page, a
 Menu button on narrow screens, a first-run "Get set up" card on the dashboard and a Help page. See `console/README.md`.
 
+Console sign-in hardening (no gateway change): optional TOTP two-step sign-in with one-time recovery codes, and an optional
+read-only `viewer` login that cannot change anything. Sign-ins, failures, recovery-code use and blocked viewer attempts are in
+the Changes log. See `console/README.md`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

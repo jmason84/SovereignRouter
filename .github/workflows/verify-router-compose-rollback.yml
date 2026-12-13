@@ -1,0 +1,119 @@
+name: Sovereign Router deployment rehearsal
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    if: github.head_ref == 'verify/router-compose-rollback-20261213' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e0f1a240a0aa7f53095cbcbf201c982586fd2642
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r src/requirements.txt pytest
+      - name: Test the deploy pipeline
+        run: python -m pytest tests/test_sr_deploy.py -q
+      - name: Rehearse against real Compose and a loopback registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          project=sr-rollback-rehearsal
+          registry=127.0.0.1:15000
+          export CONSOLE_IMAGE=
+          cleanup() {
+            docker compose -p "$project-gw" -f "$work/gw.yml" down -v || true
+            docker compose -p "$project-con" -f "$work/con.yml" down -v || true
+            docker rm -f "$project-registry" || true
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          docker run -d --name "$project-registry" -p "$registry:5000" registry:2
+          curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "http://$registry/v2/" >/dev/null
+          mkdir -p "$work/build" "$work/state"
+          cat > "$work/build/Dockerfile" <<'EOF'
+          FROM python:3.12-slim
+          ARG REVISION
+          ENV RELEASE_REVISION=$REVISION
+          CMD ["python", "-m", "http.server", "8000", "--bind", "0.0.0.0"]
+          EOF
+          cat > "$work/build/bad.Dockerfile" <<'EOF'
+          FROM python:3.12-slim
+          ENTRYPOINT ["/intentional-test-missing-entrypoint"]
+          EOF
+          docker build --build-arg REVISION=old -t "$registry/service:old" "$work/build"
+          docker build --build-arg REVISION=new -t "$registry/service:new" "$work/build"
+          docker build -f "$work/build/bad.Dockerfile" -t "$registry/service:bad" "$work/build"
+          for tag in old new bad; do docker push "$registry/service:$tag"; done
+          old=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/service:old")
+          new=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/service:new")
+          bad=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/service:bad")
+          export CONSOLE_IMAGE="$old"
+          cat > "$work/gw.yml" <<EOF
+          services:
+            gateway:
+              image: $old
+              container_name: $project-gw
+              ports: ["127.0.0.1:16075:8000"]
+              healthcheck:
+                test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=1)"]
+                interval: 1s
+                timeout: 2s
+                retries: 8
+          EOF
+          sed -e 's/gateway:/console:/' -e 's/-gw$/-con/' -e 's/16075/16086/' \
+            -e 's|image: .*|image: ${CONSOLE_IMAGE}|' "$work/gw.yml" > "$work/con.yml"
+          cat > "$work/stage.conf" <<EOF
+          SR_ROOT=$work
+          GATEWAY_PROJECT=$project-gw
+          GATEWAY_CONTAINER=$project-gw
+          GATEWAY_COMPOSE_FILES=$work/gw.yml
+          GATEWAY_HEALTH_URL=http://127.0.0.1:16075/
+          CONSOLE_PROJECT=$project-con
+          CONSOLE_CONTAINER=$project-con
+          CONSOLE_COMPOSE_FILE=$work/con.yml
+          CONSOLE_HEALTH_URL=http://127.0.0.1:16086/
+          HEALTH_WAIT_S=25
+          HEALTH_POLL_S=1
+          EOF
+          export SR_CONF="$work/stage.conf"
+          printf '{"sentinel":"unchanged"}\n' > "$work/state/registry.json"
+          printf '{"clients":[]}\n' > "$work/state/clients.json"
+          sha256sum "$work/state/"*.json > "$work/state.sha256"
+          printf 'GATEWAY_IMAGE=%s\nCONSOLE_IMAGE=%s\n' "$new" "$new" > "$work/good.env"
+          printf 'GATEWAY_IMAGE=%s\nCONSOLE_IMAGE=%s\n' "$new" "$bad" > "$work/bad.env"
+          docker compose -p "$project-gw" -f "$work/gw.yml" up -d --wait
+          docker compose -p "$project-con" -f "$work/con.yml" up -d --wait
+          assert_images() {
+            for side in gw con; do
+              test "$(docker inspect --format '{{.Config.Image}}' "$project-$side")" = "$1"
+              test "$(docker inspect --format '{{.State.Health.Status}}' "$project-$side")" = healthy
+            done
+          }
+          deploy=deploy/pipeline/sr-deploy
+          SR_STAMP=01 "$deploy" apply "$work/good.env"
+          assert_images "$new"
+          "$deploy" status | tee "$work/status-good"
+          grep -Fx 'no drift' "$work/status-good"
+          "$deploy" rollback
+          assert_images "$old"
+          set +e
+          SR_STAMP=02 "$deploy" apply "$work/bad.env" > "$work/failed.log" 2>&1
+          result=$?
+          set -e
+          cat "$work/failed.log"
+          test "$result" = 2
+          grep -q 'ROLLBACK: console Compose update failed' "$work/failed.log"
+          test "$(cat "$work/releases/02/status")" = rolled-back
+          assert_images "$old"
+          sha256sum -c "$work/state.sha256"
+          tar -tzf "$work/releases/02/state.tgz" | grep -Fx 'state/registry.json'
+          echo 'Real Compose apply, manual rollback, failed-start rollback, and state preservation passed.'

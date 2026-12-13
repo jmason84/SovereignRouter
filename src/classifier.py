@@ -86,6 +86,41 @@ FORMAT_RE = re.compile(
 )
 WORD_RE = re.compile(r"[a-z0-9][a-z0-9\-']*")
 
+STRUCTURED_OUTPUT_RE = re.compile(
+    r"^(?:please\s+)?(?:convert|extract|write|design|fix|turn|produce|given|output|"
+    r"restructure|create|parse|return|format|summari[sz]e)\b[^.!?\n]{0,160}\bjson\b"
+)
+DEPENDENCY_PLAN_RE = re.compile(r"\b(?:execution order|sequenc(?:e|ing)|risk(?:s)?|what could go wrong)\b")
+RELEASE_RE = re.compile(r"\b(?:release|deployment|rollout|cutover|migration|upgrade)\b")
+PROSE_OUTPUT_RE = re.compile(
+    r"^(?:please\s+)?(?:draft|write|compose|prepare|turn|summari[sz]e|email)\b"
+    r"[^.!?\n]{0,140}\b(?:note|email|letter|description|newsletter|agenda|bio|"
+    r"apology|faq|invitation|paragraph|status update|polite decline)\b"
+)
+CODE_REQUEST_RE = re.compile(
+    r"\b(?:regular expression|(?:python|javascript|typescript|go|rust|ruby|bash) "
+    r"(?:program|function|script|snippet))\b"
+)
+INFRA_PHRASE_RE = re.compile(
+    r"\b(?:queue workers?|mail queues?|load balancers?|health checks?|"
+    r"log rotation|virtual machines?|hypervisors?|cache invalidation|"
+    r"(?:drain|cordon) (?:a |the )?nodes?|file shares?|storage arrays?)\b"
+)
+DOCUMENT_WORD_RE = re.compile(
+    r"\b(?:logs?|archives?|runbooks?|transcripts?|compilations?|"
+    r"histories|history|threads?|documents?|postmortems?|changelogs?|audit trails?)\b"
+)
+REASONING_REQUEST_RE = re.compile(
+    r"\b(?:reason (?:step by step|about|through)|critical path|"
+    r"what is the probability|how (?:many|much|long) (?:[a-z]+ ){0,3}"
+    r"(?:are left|valid|to fill|does it take|do [0-9]+)|"
+    r"when does .{1,55}catch|why (?:do|is|does) .{1,55}(?:wrong|not [0-9]+)|"
+    r"how (?:do|would|can) you (?:map|deduce|infer)|"
+    r"(?:balance scale|weighings?)|who is telling the truth|"
+    r"with .{1,40}at most .{1,60}fastest plan)\b"
+)
+
+
 # Required model quality per difficulty level (spec routing table):
 #   L1 -> 2, L2 -> 3, L3 -> 3 (prefer 4 if free), L4 -> 4, L5 -> 5
 REQUIRED_QUALITY: dict[int, int] = {1: 2, 2: 3, 3: 3, 4: 4, 5: 5}
@@ -144,7 +179,9 @@ def classify_rules(
     soft_level = 2                   # default: routine (spec L2)
     task_class = "chat"
 
-    has_infra = bool(wordset & INFRA_TERMS)
+    # Use the requested deliverable before subject words from supplied material.
+    instruction = lower.split("\n\n", 1)[0][:1500]
+    has_infra = bool(wordset & INFRA_TERMS or INFRA_PHRASE_RE.search(instruction))
     strong_change = bool(wordset & CHANGE_VERBS_STRONG)
     mild_change = bool(wordset & CHANGE_VERBS_MILD)
     strong_diag = bool(wordset & DIAGNOSIS_VERBS_STRONG) or any(
@@ -184,6 +221,37 @@ def classify_rules(
             task_class = "reasoning"
             soft_level = max(soft_level, 4)
             signals.append("reasoning_task")
+
+    intent = None
+    if est_input_tokens > 8_000 and DOCUMENT_WORD_RE.search(instruction):
+        intent = "long-context"
+        hard_levels.append(3)
+    elif CODE_REQUEST_RE.search(instruction):
+        intent = "code"
+        soft_level = max(soft_level, 3)
+    elif STRUCTURED_OUTPUT_RE.search(instruction) and not (
+        (wordset & CODE_TERMS) and re.search(r"\b(?:script|program|function|snippet)\b", instruction)
+    ):
+        intent = "chat"
+    elif PROSE_OUTPUT_RE.search(instruction):
+        intent = "chat"
+    elif REASONING_REQUEST_RE.search(instruction):
+        intent = "reasoning"
+        soft_level = max(soft_level, 4)
+    elif INFRA_PHRASE_RE.search(instruction):
+        intent = "infra"
+
+    if intent is not None:
+        task_class = intent
+        signals.append(f"request_intent:{intent}")
+        if intent == "chat" and not has_images:
+            # Terms inside a payload or a draft's subject do not describe deployment actions.
+            hard_levels.clear()
+            soft_level = 2
+    if (task_class == "infra" and instruction.count("depends on") >= 2
+            and RELEASE_RE.search(instruction) and DEPENDENCY_PLAN_RE.search(instruction)):
+        hard_levels.append(5)
+        signals.append("infra_dependency_chain")
 
     # --- size signals ----------------------------------------------------
     if est_input_tokens > 60_000:
@@ -230,6 +298,9 @@ def classify_rules(
         level = soft_level
         confidence = 0.55 if level == 2 and not signals else 0.7
 
+    if intent is not None:
+        confidence = max(confidence, 0.85)
+
     if alias and alias in ALIASES:
         spec = ALIASES[alias]
         if spec.task_class:
@@ -263,6 +334,7 @@ class Classifier:
 
     SIDECAR_TIMEOUT_S = 1.5
     CONFIDENT_RULES = 0.8          # at/above this, rules decide alone
+    MIN_SIDECAR_CONFIDENCE = 0.8   # below this, retain the local decision
     SIDECAR_TEXT_CHARS = 1500      # spec: embed last user message truncated
 
     def __init__(self, sidecar_url: Optional[str] = None,
@@ -299,10 +371,17 @@ class Classifier:
             level = int(data["level"])
             task_class = str(data.get("task_class") or result.task_class)
             confidence = float(data.get("confidence", 0.5))
+            if not 0 <= confidence <= 1 or task_class not in {
+                "chat", "infra", "code", "reasoning", "long-context"
+            }:
+                raise ValueError("Invalid sidecar classification")
+            self.last_sidecar_ok = True
+            if confidence < self.MIN_SIDECAR_CONFIDENCE:
+                result.signals.append("sidecar_below_confidence_floor")
+                return result
             # Tie rule: uncertain between two levels in 3..5 -> higher.
             if level != result.level and min(level, result.level) >= 3:
                 level = max(level, result.level)
-            self.last_sidecar_ok = True
             return Classification(
                 level=max(1, min(5, level)), task_class=task_class,
                 confidence=confidence, layer="sidecar",

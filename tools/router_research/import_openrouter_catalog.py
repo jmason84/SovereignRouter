@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src") if "__file__" in globals()
                 and __file__ != "<stdin>" else "/app")
+from openrouter_catalog import catalog_only_reason
 from registry import load_registry
 
 URL = "https://openrouter.ai/api/v1/models"
@@ -82,22 +83,13 @@ def main() -> None:
             continue
         architecture = card.get("architecture") or {}
         route_id = f"openrouter/{slug}"
-        pricing = card["pricing"]
-        reason = None
-        if slug.endswith(":batch"):
-            reason = "batch_api"
-        elif ("text" not in architecture.get("input_modalities", [])
-              or architecture.get("output_modalities") != ["text"]):
-            reason = "mixed_or_non_text_output"
-        elif any(Decimal(pricing[key]) == -1 for key in ("prompt", "completion")):
-            reason = "dynamic_pricing"
-        elif slug in names or route_id in names:
-            reason = "existing_model_resolution"
+        reason = catalog_only_reason(slug, card, names)
         if reason:
             skipped[slug] = reason
             stats[reason] += 1
             continue
 
+        pricing = card["pricing"]
         context = card["context_length"]
         if type(context) is not int or context <= 0:
             raise ValueError(f"Missing positive context for {slug}")

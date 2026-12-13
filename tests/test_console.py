@@ -264,3 +264,42 @@ def test_openrouter_catalog_reports_registry_status_and_filters(tmp_path, monkey
     assert 'Showing the last successful listing' in client.get('/catalog?provider=openrouter').text
     ui.openrouter_catalog_cache.clear()
     assert client.get('/catalog?provider=openrouter').status_code == 503
+
+
+def test_paid_approval_persists_safe_batch_correlation(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("UI_DATA", str(tmp_path))
+    monkeypatch.setenv("KEEPER_DATA", str(tmp_path))
+    approvals = tmp_path / "approvals.json"
+    monkeypatch.setenv("KEEPER_APPROVALS", str(approvals))
+    (tmp_path / "initial-password").write_text(PASSWORD)
+    (tmp_path / "queue.json").write_text(json.dumps([{"key": "openrouter|v/one"}, {"key": "openrouter|v/two"}]))
+    legacy = {"key": "openrouter|v/legacy", "at": 1}
+    approvals.write_text(json.dumps([legacy]))
+    sys.modules.pop("router_ui", None)
+    import router_ui as ui
+
+    client = TestClient(ui.app, base_url=ORIGIN)
+    fields = {"m0": "openrouter|v/one", "m1": "openrouter|v/two", "password": PASSWORD}
+    assert post(client, "/approvals", fields).status_code == 303
+    assert post(client, "/login", {"username": "jordan", "password": PASSWORD}).status_code == 303
+    csrf = ui.db.execute("SELECT csrf FROM sessions").fetchone()[0]
+    assert post(client, "/approvals", {**fields, "csrf": "bad"}).status_code == 403
+    assert post(client, "/approvals", {**fields, "csrf": csrf, "password": "bad"}).status_code == 401
+    assert json.loads(approvals.read_text()) == [legacy]
+
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        response = post(client, "/approvals", {**fields, "csrf": csrf})
+    assert response.status_code == 200
+    preserved, first, second = json.loads(approvals.read_text())
+    assert preserved == legacy
+    assert [first["key"], second["key"]] == ["openrouter|v/one", "openrouter|v/two"]
+    assert first["at"] == second["at"]
+    reference = first["approval_id"]
+    assert re.fullmatch("[0-9a-f]{32}", reference)
+    assert reference == second["approval_id"] and reference in response.text
+    assert first["account"] == second["account"] == "jordan"
+    assert first["source"] == second["source"] == "operator_console"
+    assert len([r for r in caplog.records if "paid_model_approval" in r.message]) == 1
+    assert reference in caplog.text and first["key"] in caplog.text and second["key"] in caplog.text
+    for secret in (PASSWORD, csrf, client.cookies.get("__Host-router")):
+        assert secret not in approvals.read_text() and secret not in caplog.text

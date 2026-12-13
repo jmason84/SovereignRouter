@@ -142,12 +142,14 @@ async def run(repo: Path, now: float, *, local_sidecar: bool = False) -> dict:
     }
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("repo", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--local-sidecar", action="store_true",
                         help="use the bundled TF-IDF classifier in-process")
+    parser.add_argument("--strict", action="store_true",
+                        help="fail if any fixture, including annotated fixtures, fails")
     args = parser.parse_args()
     fixed = datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc).timestamp()
     # Do not inherit provider keys or gateway overrides from the operator shell.
@@ -164,5 +166,10 @@ def main() -> None:
                       if key not in {"outcomes", "new_findings", "known_findings"}}, indent=2))
 
 
+    failed = (result["new_failed_items"] or result["known_failed_items"]
+              or result["served_shadow_decisions"] != result["items"])
+    return int(args.strict and bool(failed))
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

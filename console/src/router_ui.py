@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import html
 import json
+import logging
 import os
 import secrets
 import socket
@@ -21,6 +22,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 
 from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind
+from openrouter_catalog import CATALOG_ONLY_LABELS, catalog_only_reason
 
 os.umask(0o077)
 data = Path(os.environ.get("UI_DATA", "/data"))
@@ -45,6 +47,7 @@ if not db.execute("SELECT 1 FROM account").fetchone():
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 origin = "https://router.launchcollective.org"
 cookie = "__Host-router"
+CONSOLE_ACCOUNT = "jordan"
 def page(title, content, status=200):
     return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
@@ -90,7 +93,7 @@ async def login(req:Request):
     if db.execute("SELECT count(*) FROM failures").fetchone()[0]>=10:
         return PlainTextResponse("Try again in five minutes",429)
     salt,expected=db.execute("SELECT salt,digest FROM account").fetchone()
-    if not hmac.compare_digest(digest(values.get("password",""),salt),expected) or values.get("username")!="jordan":
+    if not hmac.compare_digest(digest(values.get("password",""),salt),expected) or values.get("username")!=CONSOLE_ACCOUNT:
         db.execute("INSERT INTO failures VALUES(?)",(now,))
         return page("Sign-in failed",'<a href="/login">Try again</a>',401)
     token=secrets.token_urlsafe(32)
@@ -249,7 +252,9 @@ async def openrouter_catalog_screen(q, controls):
     models, stale = await openrouter_catalog()
     if not models:
         return page('Provider catalog', nav() + controls + '<p>OpenRouter catalog unavailable.</p>', 503)
-    registry = {row['model']: row for row in inventory('registry') if row['provider'] == 'openrouter'}
+    inventory_rows = inventory('registry')
+    registry = {row['model']: row for row in inventory_rows if row['provider'] == 'openrouter'}
+    existing_names = {name for row in inventory_rows for name in (row['id'], row['model'])}
     rows = []
     for model_id, model in sorted(models.items()):
         name = model.get('name') or model_id
@@ -257,6 +262,10 @@ async def openrouter_catalog_screen(q, controls):
             continue
         route = registry.get(model_id)
         status = ('Enabled' if route.get('enabled', True) else 'Disabled') if route else 'Catalog only'
+        reason = ''
+        if route is None:
+            code = catalog_only_reason(model_id, model, existing_names)
+            reason = CATALOG_ONLY_LABELS[code] if code else 'Eligible for disabled import'
         architecture = model.get('architecture')
         output = architecture.get('output_modalities') if isinstance(architecture, dict) else None
         modalities = ', '.join(value for value in output if isinstance(value, str)) if isinstance(output, list) else ''
@@ -264,13 +273,13 @@ async def openrouter_catalog_screen(q, controls):
         pricing = pricing if isinstance(pricing, dict) else {}
         params = model.get('supported_parameters')
         tools = ('Yes' if 'tools' in params else 'No') if isinstance(params, list) else '—'
-        rows.append((model_id, name, route['id'] if route else '—', status, modalities or '—',
+        rows.append((model_id, name, route['id'] if route else '—', status, reason or '—', modalities or '—',
                      model.get('context_length') or '—', tools, openrouter_price(pricing, 'prompt'),
                      openrouter_price(pricing, 'completion')))
     freshness = 'Showing the last successful listing. Refresh failed.' if stale else ''
     summary = (f'<p>{len(models)} public listings from OpenRouter. Showing {len(rows)}. {freshness}</p>'
                '<p>Published base rates. Provider, tier, account access, and additional charges may vary.</p>')
-    headers = ('Model ID', 'Name', 'Sovereign route', 'Registry', 'Output', 'Context', 'Tools',
+    headers = ('Model ID', 'Name', 'Sovereign route', 'Registry', 'Eligibility', 'Output', 'Context', 'Tools',
                'Input $/1M', 'Output $/1M')
     return page('Provider catalog', nav() + controls + summary + table(headers, rows))
 
@@ -687,13 +696,25 @@ async def approve_models(req:Request):
     chosen=[v for k,v in fields.items() if k.startswith('m') and v in known][:QUEUE_PAGE]
     back='<p><a href=/approvals>Back to new models</a></p>'
     if not chosen:return page('Nothing approved',nav()+'<p>Tick at least one model.</p>'+back,400)
-    now=int(time.time())
-    kept=[a for a in keeper_file(APPROVALS,[]) if a['key'] not in chosen]
-    temporary=APPROVALS.with_suffix('.tmp')
-    temporary.write_text(json.dumps(kept+[{'key':k,'at':now} for k in chosen]))
+    audit = {
+        'at': int(time.time()),
+        'approval_id': secrets.token_hex(16),
+        'account': CONSOLE_ACCOUNT,
+        'source': 'operator_console',
+    }
+    kept = [a for a in keeper_file(APPROVALS, []) if a['key'] not in chosen]
+    temporary = APPROVALS.with_suffix('.tmp')
+    temporary.write_text(json.dumps(kept + [{'key': key, **audit} for key in chosen]))
     temporary.chmod(0o644)  # the keeper runs as another user and only reads
-    os.replace(temporary,APPROVALS)
-    return page('Approved',nav()+f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'+back)
+    os.replace(temporary, APPROVALS)
+
+    logging.getLogger("uvicorn.error").info(
+        "paid_model_approval %s", json.dumps({**audit, 'keys': chosen})
+    )
+    return page('Approved', nav() +
+                f'<p>{len(chosen)} approved. Testing starts within a minute.</p>'
+                f'<p>Approval reference <code>{audit["approval_id"]}</code></p>' + back)
+
 
 # The policy volume contains owner policy only. Client credentials stay in inventory.
 import operator_policy

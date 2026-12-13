@@ -35,14 +35,14 @@ jobs:
           docker image inspect --format '{{.Id}}' router-verification-gateway:local router-verification-console:local
       - name: Smoke test packaged console with no network
         run: |
-          docker run --rm -i --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --env UI_DATA=/tmp --env PYTHONPATH=/console --entrypoint python router-verification-console:local - <<'PY'
+          docker run --rm -i --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --workdir /console --env UI_DATA=/tmp --env PYTHONPATH=/console --entrypoint python router-verification-console:local - <<'PY'
           from pathlib import Path
           from fastapi.testclient import TestClient
           import openrouter_catalog
           import router_ui
 
-          assert Path(openrouter_catalog.__file__).resolve() == Path("/console/openrouter_catalog.py")
-          assert Path(router_ui.__file__).resolve() == Path("/console/router_ui.py")
+          assert Path(openrouter_catalog.__file__).resolve() == Path("/console/openrouter_catalog.py"), openrouter_catalog.__file__
+          assert Path(router_ui.__file__).resolve() == Path("/console/router_ui.py"), router_ui.__file__
           with TestClient(router_ui.app, base_url="https://router.launchcollective.org") as client:
               response = client.get("/catalog?provider=openrouter", follow_redirects=False)
               assert response.status_code == 303

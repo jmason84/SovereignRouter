@@ -41,6 +41,11 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r src/requirements.txt pytest
       - name: Run unmodified full suite with native Unix sockets
+        env:
+          HEALTH_URL: http://127.0.0.1:9/health
+          METRICS_URL: http://127.0.0.1:9/metrics
+          ROUTER_PUBLIC_URL: http://127.0.0.1:9/v1
+          POLICY_SHADOW_URL: http://127.0.0.1:9/v1/shadow
         run: python -m pytest tests/ -q
       - name: Run strict rules-only and TF-IDF replays
         if: matrix.replay

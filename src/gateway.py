@@ -1972,6 +1972,81 @@ def create_app(config: Optional[GatewayConfig] = None,
             return _err(401, "admin key required", "authentication_error")
         return app.state.telemetry.stats(time.time() - 86_400)
 
+    @app.get("/admin/health")
+    async def admin_health(request: Request) -> Any:
+        """Per-route health for the console: resting state from the failure
+        memory plus the last 24 h of outcomes. Read only; no key material,
+        no prompt text."""
+        if not auth_admin(request):
+            return _err(401, "admin key required", "authentication_error")
+        now = time.time()
+        seen: dict[str, dict[str, Any]] = {}
+        for r in app.state.telemetry.recent(now - 86_400):
+            if not r.model:
+                continue
+            row = seen.setdefault(r.model, {"requests": 0, "failures": 0, "last_ts": 0.0,
+                                            "latency_ms": 0.0})
+            row["requests"] += 1
+            row["failures"] += 1 if (r.status >= 400 or r.upstream_failure) else 0
+            row["latency_ms"] += r.latency_upstream_ms
+            row["last_ts"] = max(row["last_ts"], r.ts)
+        routes = []
+        for e in app.state.registry.entries:
+            if not e.enabled:
+                continue
+            row = seen.get(e.id, {})
+            n = row.get("requests", 0)
+            routes.append({
+                "id": e.id, "provider": e.provider, "lane": e.lane,
+                "resting": _resting(app, e),
+                "requests_24h": n, "failures_24h": row.get("failures", 0),
+                "avg_upstream_ms": round(row["latency_ms"] / n) if n else None,
+                "last_request_ts": row.get("last_ts") or None,
+            })
+        return {"enforced": app.state.cfg.breaker_enforce, "routes": routes,
+                "generated_at": now}
+
+    @app.get("/admin/traces")
+    async def admin_traces(request: Request, limit: int = 50, client: str = "",
+                           model: str = "", failed: int = 0) -> Any:
+        """Recent routing decisions (newest first) for the console's request
+        view. Telemetry only ever holds scalar fields, never prompt or reply text."""
+        if not auth_admin(request):
+            return _err(401, "admin key required", "authentication_error")
+        limit = min(max(limit, 1), 200)
+        out = []
+        for r in reversed(app.state.telemetry.recent(time.time() - 86_400)):
+            if client and r.client != client:
+                continue
+            if model and r.model != model:
+                continue
+            if failed and not (r.status >= 400 or r.upstream_failure):
+                continue
+            out.append({
+                "ts": r.ts, "client": r.client, "model": r.model, "lane": r.lane,
+                "level": r.level, "task_class": r.task_class, "status": r.status,
+                "escalated": r.escalated, "escalation_reasons": r.escalation_reasons[:5],
+                "upstream_failure": r.upstream_failure, "stream": r.stream,
+                "data_class": r.data_class, "override": r.override,
+                "latency_ms": {"classify": r.latency_classify_ms, "queue": r.latency_queue_ms,
+                               "upstream": r.latency_upstream_ms},
+                "tokens": {"input": r.input_tokens, "output": r.output_tokens,
+                           "cached": r.cached_tokens},
+                "cost_usd": r.cost_usd, "skipped": r.skipped[:12], "signals": r.signals[:10],
+            })
+            if len(out) >= limit:
+                break
+        return {"traces": out}
+
+    @app.get("/admin/alerts/recent")
+    async def admin_alerts_recent(request: Request, days: int = 7) -> Any:
+        """Alert history for the console. Unlike /admin/alerts and /admin/costs
+        this does not count as the alert-chain heartbeat and evaluates nothing."""
+        if not auth_admin(request):
+            return _err(401, "admin key required", "authentication_error")
+        days = min(max(days, 1), 60)
+        return {"alerts": list(reversed(app.state.store.alerts_since(time.time() - days * 86_400)))}
+
     @app.get("/admin/costs")
     async def admin_costs(request: Request) -> Any:
         if not auth_admin(request):

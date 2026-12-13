@@ -1334,6 +1334,8 @@ def create_app(config: Optional[GatewayConfig] = None,
             def skip(reason: str) -> None:
                 skipped.append({"model": entry.id, "reason": reason})
 
+            if not client.model_allowed(entry.id):
+                skip("client_model_excluded"); continue
             if not entry.enabled:
                 skip("disabled"); continue
             if data_class == "sensitive" and entry.spillway_sensitive_excluded:
@@ -1725,6 +1727,8 @@ def create_app(config: Optional[GatewayConfig] = None,
         context fit, provider limits) stays pin-overridable: that is
         what makes pins useful for testing and for the voice stack.
         Returns the build_candidates-style skip reason, or None."""
+        if not client.model_allowed(entry.id):
+            return "client_model_excluded"
         if not entry.enabled:
             return "disabled"
         if entry.public_data_only and data_class != "public":
@@ -2149,6 +2153,8 @@ def create_app(config: Optional[GatewayConfig] = None,
         alias = requested_model if requested_model in ALIASES else None
         explicit_entry = app.state.registry.get(requested_model) \
             if alias is None else None
+        if explicit_entry is not None and not client.model_allowed(explicit_entry.id):
+            return _err(403, "model is excluded for this client", "client_model_excluded")
         if explicit_entry is not None and not client.lane_allowed(explicit_entry.lane):
             return _err(403, f"lane {explicit_entry.lane} is not allowed for "
                              f"client {client.id}", "lane_not_allowed")
@@ -2360,6 +2366,8 @@ def create_app(config: Optional[GatewayConfig] = None,
         alias = requested_model if requested_model in ALIASES else None
         explicit_entry = app.state.registry.get(requested_model) \
             if alias is None else None
+        if explicit_entry is not None and not client.model_allowed(explicit_entry.id):
+            return _err(403, "model is excluded for this client", "client_model_excluded")
         if explicit_entry is not None and not client.lane_allowed(explicit_entry.lane):
             return _err(403, f"lane {explicit_entry.lane} is not allowed for "
                              f"client {client.id}", "lane_not_allowed")

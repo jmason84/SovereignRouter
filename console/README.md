@@ -46,8 +46,12 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
    the daily run, and adds the models that pass. Added entries are `sensitive_cleared: false` and
    `spillway_sensitive_excluded: true`; free ones are `public_data_only`. Routing rules are unchanged.
 
-Limits to know: custom providers cannot be sensitive-cleared from the console (the clearing list is built-in names only),
-and the wizard has no remove-provider action yet. `providers.json` is read by the keeper through its existing read-only
+**Remove a provider** (`/providers/remove`): choose the provider and type its name. The key moves to
+`<provider>.key.prev` (so "Put back the previous key" on API keys restores it), and the keeper switches off every route
+of that provider (`enabled: false`, registry backed up first, nothing deleted). A custom provider's name and base URL are
+dropped only if "forget" is ticked. Requests are never blocked by this page; clients fall through to other candidates.
+
+Limits to know: custom providers cannot be sensitive-cleared from the console (the clearing list is built-in names only). `providers.json` is read by the keeper through its existing read-only
 secrets mount, so no compose change is needed.
 
 ## Changes (audit log) and dashboard history

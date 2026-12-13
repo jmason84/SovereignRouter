@@ -117,6 +117,28 @@ def add_provider(message):
     return {"ok": True, "provider": name, "base_url": base}
 
 
+def remove_provider(message):
+    """Take a provider's key out of service. The key moves to <provider>.key.prev, so "undo" on a built-in
+    provider (or saving the same key again) puts it back. A custom provider's definition is dropped only
+    when asked (forget), and only once its key is gone."""
+    provider = message.get("provider")
+    if provider not in known():
+        return {"ok": False, "error": "unknown_provider"}
+    current, previous = paths(provider)
+    if current.exists():
+        write(previous, current.read_bytes())
+        current.unlink()
+    forgot = False
+    custom = providers.load_custom(KEY_DIR)
+    if message.get("forget") is True and provider in custom:
+        del custom[provider]
+        write(KEY_DIR / "providers.json", (json.dumps({"providers": custom}, indent=1) + "\n").encode())
+        forgot = True
+    print(json.dumps({"at": int(time.time()), "action": "provider_remove", "provider": provider,
+                      "forgot": forgot}), flush=True)
+    return {"ok": True, "provider": provider, "forgot": forgot, "key": describe(provider) if not forgot else None}
+
+
 def handle(message):
     operation = message.get("op")
     if operation == "ping":
@@ -129,6 +151,8 @@ def handle(message):
             for p in providers.BUILTIN + tuple(sorted(custom))]}
     if operation == "provider_add":
         return add_provider(message)
+    if operation == "provider_remove":
+        return remove_provider(message)
     if operation == "reload":
         return reload_router(message.get("admin_key"))
     provider = message.get("provider")

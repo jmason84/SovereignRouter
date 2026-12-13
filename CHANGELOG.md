@@ -9,6 +9,25 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## Unreleased
 
+## v0.15.1 (2026-12-13)
+
+429 fixes (owner-approved 2026-12-13):
+
+- Daily-quota pools (Cloudflare neurons, OpenRouter free pool) rest until
+  next UTC midnight + 120 s after a pool-exhaustion 429, with no
+  half-open probes into the spent allocation. Cloudflare's reset policy
+  moves from observed_divergent to documented: December ledger data
+  shows the midnight reset holds and the pool re-exhausts ~00:16 UTC.
+  This ends 74-319 wasted Cloudflare 429 attempts per day.
+- Keeper: probe 429s retry with 60 s/300 s backoff honoring
+  Retry-After (bounded per model); pacing is per provider across
+  models; a still-429 model is quota-blocked/inconclusive, never
+  judged dead, and retried next run.
+- Keeper daily run moves to 00:10 UTC (was 03:20 Denver = 10:20 UTC,
+  ten hours after Cloudflare's allocation was gone), retests run
+  before the provider scan, and daily-reset providers probe first.
+
+
 Console client management (no routing change): `clients.json` entries may carry `disabled`, `previous_key_sha256`
 and `previous_key_expires_at`; a disabled client cannot authenticate and an old key works until its overlap ends.
 New `GET /admin/clients` (admin key: disabled, last used, spend today) and `X-Sovereign-As-Client` on `/v1/shadow`

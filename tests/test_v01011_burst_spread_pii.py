@@ -276,7 +276,7 @@ def _ok(model, body, n):
 
 
 def test_version():
-    assert gateway.VERSION == "0.15.0"  # v0.15.0: resting entries enforced (J-2) on v0.14.0: public-data-only entries and registry reload on change, on v0.13.0 (upstream slow-response cutoff, issue #35 follow-up) on v0.12.0 (upstream hang cutoff, issue #35) on v0.11.0 quality-first routing, which builds on the v0.10.11 burst-spread/PII release
+    assert gateway.VERSION == "0.15.1"  # v0.15.1: daily-quota pool demotion rests until UTC midnight+buffer, no 5-min probes into a spent pool (429 fix 2026-12-13); v0.15.0: resting entries enforced (J-2) on v0.14.0: public-data-only entries and registry reload on change, on v0.13.0 (upstream slow-response cutoff, issue #35 follow-up) on v0.12.0 (upstream hang cutoff, issue #35) on v0.11.0 quality-first routing, which builds on the v0.10.11 burst-spread/PII release
 
 
 @pytest.mark.parametrize("stream", [False, True])

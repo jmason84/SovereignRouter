@@ -77,7 +77,7 @@ def page(title, content, status=200):
         strip=status_strip()
     return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
-<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.status{{display:flex;flex-wrap:wrap;gap:.3rem 1.4rem;padding:.4rem max(2vw,1rem);border-bottom:1px solid var(--line);background:#101b21;font-size:.85rem;color:var(--soft)}}.status b{{color:var(--text);font-weight:600}}.dot{{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:#888}}.dot.ok{{background:#6fdc9f}}.dot.bad{{background:#ff7a7a}}.dot.warn{{background:#ffd886}}nav .tools{{margin-left:auto}}.locked{{border:1px solid var(--line);border-left:4px solid var(--mint);border-radius:.5rem;padding:.8rem 1.2rem;background:var(--panel)}}.locked li{{margin:.3rem 0}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.alert{{border:1px solid #ff7a7a;border-left:4px solid #ff7a7a;border-radius:.5rem;padding:.8rem 1.2rem;margin:0 0 1rem;background:#2a1a1d}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}@media(max-width:60rem){{header{{position:static}}nav{{flex-wrap:nowrap;overflow-x:auto;width:100%;padding-bottom:.3rem}}.brand small{{font-size:.8rem}}}}</style>
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.status{{display:flex;flex-wrap:wrap;gap:.3rem 1.4rem;padding:.4rem max(2vw,1rem);border-bottom:1px solid var(--line);background:#101b21;font-size:.85rem;color:var(--soft)}}.status b{{color:var(--text);font-weight:600}}.dot{{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:#888}}.dot.ok{{background:#6fdc9f}}.dot.bad{{background:#ff7a7a}}.dot.warn{{background:#ffd886}}.locked{{border:1px solid var(--line);border-left:4px solid var(--mint);border-radius:.5rem;padding:.8rem 1.2rem;background:var(--panel)}}.locked li{{margin:.3rem 0}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.alert{{border:1px solid #ff7a7a;border-left:4px solid #ff7a7a;border-radius:.5rem;padding:.8rem 1.2rem;margin:0 0 1rem;background:#2a1a1d}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}nav input.mt,nav .burger{{display:none}}nav .groups{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}@media(max-width:60rem){{header{{position:static}}.brand small{{font-size:.8rem}}nav{{display:block;width:100%}}nav .burger{{display:inline-block;padding:.45rem .9rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);cursor:pointer}}nav input.mt{{display:block;position:absolute;opacity:0;width:1px;height:1px}}.mt:focus-visible+.burger{{outline:3px solid #ffd886;outline-offset:3px}}nav .groups{{display:none;flex-direction:column;align-items:stretch;margin-top:.5rem;gap:.6rem}}.mt:checked~.groups{{display:flex}}nav .g{{flex-wrap:wrap}}nav a{{padding:.6rem .8rem}}}}</style>
 <header><div class=brand>Sovereign Router<small>Launch Collective</small></div>{bar}</header>{strip}<main><h1>{title}</h1>{content}</main></html>""",status)
 
 HEALTH={'at':0,'data':None}
@@ -260,7 +260,7 @@ async def dashboard(req:Request):
         last=auditlog.last_sample(db)
         fresh={"ok":bool(last[1]),"requests":last[2],"tokens":last[3],"up":last[4],"error":last[5]} if last else None
     content=metrics_panel(fresh)
-    return page("Dashboard",nav("/")+content+health_cards()+attention()+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
+    return page("Dashboard",nav("/")+await setup_card()+content+health_cards()+attention()+overview_actions()+f'<form method=post action=/logout><input type=hidden name=csrf value="{row[0]}"><button>Sign out</button></form>')
 
 @app.post("/logout")
 async def logout(req:Request):
@@ -310,20 +310,27 @@ def overview_actions():
                     for url, title, detail in destinations)
     return '<h2>Operator tools</h2><div class="actions">' + links + '</div>'
 
+NAV_GROUPS=(
+    ('Monitor',(('/','Dashboard'),('/health','Health'),('/alerts','Alerts'),('/traces','Traces'),('/changes','Changes'),('/observability','Observability'))),
+    ('Routing',(('/providers','Providers'),('/models','Models'),('/policy','Rules'),('/pricing','Pricing'),('/review','Route review'),('/approvals','Awaiting approval'))),
+    ('Access',(('/clients','Clients'),)),
+    ('System',(('/settings','Settings'),('/backup','Backup'),('/capabilities','Capabilities'),('/help','Help'))),
+)
+
 def nav(current=None):
+    """Grouped navigation: Monitor, Routing, Access, System. Below 60rem it collapses to a Menu button
+    (a CSS-only checkbox, because the console's CSP allows no scripts)."""
     def link(url, label):
         active = ' aria-current="page"' if url == current else ''
         return f'<a href="{url}"{active}>{label}</a>'
-
-    primary=[('/','Dashboard'),('/providers','Providers'),('/models','Models'),('/clients','Clients'),('/policy','Rules'),('/health','Health'),('/alerts','Alerts'),('/traces','Traces'),('/observability','Observability'),('/changes','Changes'),('/backup','Backup'),('/settings','Settings')]
-    tools=[('/review','Route review'),('/approvals','Awaiting approval'),('/pricing','Pricing'),('/capabilities','Capabilities')]
-    return ('<nav aria-label="Main"><div class=g>'+''.join(link(u,l) for u,l in primary)+'</div>'
-            '<div class="g tools"><span>Tools</span>'+''.join(link(u,l) for u,l in tools)+'</div></nav>')
+    groups=''.join(f'<div class=g><span>{name}</span>'+''.join(link(u,l) for u,l in items)+'</div>' for name,items in NAV_GROUPS)
+    return ('<nav aria-label="Main"><input type=checkbox id=menu-toggle class=mt aria-label="Show the menu">'
+            '<label for=menu-toggle class=burger>Menu</label><div class=groups>'+groups+'</div></nav>')
 
 def escape(value):
     return html.escape(str(value),quote=True)
 
-def table(headers,rows,empty='Nothing to show yet.'):
+def table(headers,rows,empty='Nothing to show yet. It will appear here once there is something to list.'):
     if not rows:return f'<p class=empty>{escape(empty)}</p>'
     return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
 
@@ -1568,3 +1575,53 @@ async def traces_load(req:Request):
         rows.append((fmt_ts(t['ts']),t['client'],t['model'] or '—',t['lane'] or '—',t['task_class'],outcome,
                      f'{round(lat["upstream"])} ms',f'{t["tokens"]["input"]}/{t["tokens"]["output"]}',f'${t["cost_usd"]:.5f}',skipped or '—'))
     return page('Traces',nav('/traces')+f'<p>{len(rows)} requests, newest first.</p>'+table(['When','Client','Route','Lane','Task','Result','Upstream','Tokens in/out','Cost','Skipped (first 3)'],rows,'No requests match in the last 24 hours.'))
+
+
+# ---------------------------------------------------------------- setup checklist and help
+async def setup_steps():
+    """[(done, title, detail, link)] for first-run setup, from what the console can see."""
+    steps=[]
+    listed=await asyncio.to_thread(keywriter,{'op':'list'})
+    keys=[k for k in listed.get('keys',[]) if k.get('saved')] if listed.get('ok') else None
+    try:models=inventory('registry')
+    except (OSError,ValueError,KeyError):models=None
+    try:clients=inventory('clients')
+    except (OSError,ValueError,KeyError):clients=None
+    steps.append((bool(keys),'Save a provider key','A key lets the router call a provider. It is stored on the router host and never shown again.','/providers/wizard') if keys is not None else (False,'Save a provider key','The key service could not be read just now.','/settings/keys'))
+    steps.append((bool(models and any(m.get('enabled',True) for m in models)),'Switch on some models','Pick the models the router may use, free first.','/providers/wizard'))
+    steps.append((bool(clients),'Add a client','Each app that calls the router gets its own key and daily target.','/clients/new'))
+    h=HEALTH['data']
+    steps.append((bool(h and (h.get('alert_chain') or {}).get('status')=='ok'),'Check the alert chain','The router should be polled every 15 minutes so cost alerts can reach you.','/alerts'))
+    return steps
+
+async def setup_card():
+    steps=await setup_steps()
+    if all(s[0] for s in steps):return ''
+    items=''.join(f'<li>{"Done" if d else "To do"}: <a href="{l}">{escape(t)}</a> <span>{escape(x)}</span></li>' for d,t,x,l in steps)
+    return f'<h2>Get set up</h2><div class=locked><ul>{items}</ul><p><a href=/help>More help</a></p></div>'
+
+@app.get('/help')
+async def help_screen(req:Request):
+    if not private(req):return signin()
+    steps=await setup_steps()
+    checklist=table(['Step','State','What it does'],[(t,'Done' if d else 'To do',x) for d,t,x,_ in steps])
+    where=table(['I want to','Go to'],[
+        ('Add an app that calls the router','Clients > Add a client (the key is shown once)'),
+        ('Add a provider or more models','Providers > Add a provider and choose its models'),
+        ('Stop using a provider','Providers > Remove a provider (reversible)'),
+        ('See which routes are failing','Health'),
+        ('Find out why a request went where it did','Traces, or Clients > Test this client'),
+        ('Change a cost warning or routing rule','Rules (preview, apply, roll back)'),
+        ('See what changed and who did it','Changes'),
+        ('Change a provider key or the console password','Settings')])
+    words=table(['Term','Meaning'],[
+        ('Lane','A group of routes: private-free (no-training providers), public-only-free (free tiers, never sensitive data), paid, premium.'),
+        ('Alert only','Daily targets and cost warnings tell you; they never block a request.'),
+        ('Resting','A route that is failing is tried last for a while and probed again. It is never removed.'),
+        ('Sensitive wall','Sensitive requests only go to routes cleared for them. The console cannot clear a route.'),
+        ('Admin key','The router\'s admin key is typed when an action needs it and is never stored by the console.')])
+    docs=('<p>Repository documents: <a href="https://github.com/jmason84/sovereignrouter/blob/main/console/README.md">console guide</a>, '
+          '<a href="https://github.com/jmason84/sovereignrouter/blob/main/deploy/pipeline/README.md">release pipeline</a>, '
+          '<a href="https://github.com/jmason84/sovereignrouter/blob/main/docs/ROUTING-PRINCIPLES.md">routing principles</a>.</p>')
+    recovery='<p>Lost the console password: remove the <code>account</code> row in <code>auth.sqlite</code> on the <code>console-data</code> volume and restart; a new <code>/data/initial-password</code> is generated.</p>'
+    return page('Help',nav('/help')+'<h2>First-run checklist</h2>'+checklist+'<h2>Where things are</h2>'+where+'<h2>Words used here</h2>'+words+'<h2>Recovery and documents</h2>'+recovery+docs)

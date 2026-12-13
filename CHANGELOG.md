@@ -36,6 +36,9 @@ Console sign-in hardening (no gateway change): optional TOTP two-step sign-in wi
 read-only `viewer` login that cannot change anything. Sign-ins, failures, recovery-code use and blocked viewer attempts are in
 the Changes log. See `console/README.md`.
 
+Release pipeline helpers (no gateway change): `deploy/pipeline/capture-baseline` (read-only, redacting VM103 snapshot),
+`install`, `smoke.sh` (one `/v1/shadow` call per client family, no spend) and `RUNBOOK.md` with the owner's steps.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

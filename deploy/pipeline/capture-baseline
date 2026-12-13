@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# capture-baseline: READ-ONLY snapshot of how the Sovereign Router runs on VM103, so the compose files in
+# the repo can be replaced by the real ones. Changes nothing, restarts nothing, prints nothing secret:
+# values on lines that look like keys, tokens, secrets or passwords are replaced with <redacted>, and
+# `docker inspect` is limited to image names. Output: $OUT_DIR/sr-baseline-<stamp>.tgz (default /root).
+#
+#   sudo ./capture-baseline            then send back (or attach) the .tgz it names
+set -uo pipefail
+
+: "${SR_ROOT:=/root/sovereign-router-v05}"
+: "${GATEWAY_CONTAINER:=sovereign-router-v05-gateway}"
+: "${CONSOLE_CONTAINER:=sovereign-router-console}"
+: "${GATEWAY_PROJECT:=sovereign-router-v05}"
+: "${OUT_DIR:=/root}"
+: "${STAMP:=$(date +%Y%m%d-%H%M%S)}"
+WORK="$(mktemp -d)/sr-baseline-$STAMP"
+mkdir -p "$WORK/files"
+
+redact() { sed -E 's/((key|token|secret|passw(or)?d|authorization|credential)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*).*/\1<redacted>/I'; }
+note()   { printf '%s\n' "$*" >> "$WORK/README.txt"; }
+
+note "sr-baseline $STAMP from $(hostname). Read-only capture; secrets redacted."
+
+# 1. what is deployed and how it is wired
+{ echo "## gateway image";  docker inspect --format '{{.Config.Image}} {{.Image}}' "$GATEWAY_CONTAINER" 2>&1
+  echo "## console image";  docker inspect --format '{{.Config.Image}} {{.Image}}' "$CONSOLE_CONTAINER" 2>&1
+  echo "## containers";     docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' 2>&1
+  echo "## docker";         docker version --format '{{.Server.Version}}' 2>&1
+  echo "## disk";           df -h / "$SR_ROOT" 2>&1
+  echo "## images on disk"; docker image ls --format '{{.Repository}}:{{.Tag}}\t{{.Size}}' 2>&1 | head -40
+} 2>&1 | redact > "$WORK/summary.txt"
+
+# 2. the compose files that actually run the gateway (as the host has them)
+if [ -d "$SR_ROOT/deploy" ]; then
+  ls -la "$SR_ROOT/deploy" > "$WORK/deploy-listing.txt" 2>&1
+  for f in "$SR_ROOT"/deploy/*.yml "$SR_ROOT"/deploy/*.yaml "$SR_ROOT"/deploy/nginx*.conf; do
+    [ -f "$f" ] && redact < "$f" > "$WORK/files/$(basename "$f")"
+  done
+else
+  note "No $SR_ROOT/deploy directory."
+fi
+
+# 3. the resolved gateway compose (docker expands variables, so it is redacted)
+files=()
+for f in docker-compose.v05.yml docker-compose.override.yml operator-policy.override.yml; do
+  [ -f "$SR_ROOT/deploy/$f" ] && files+=(-f "$SR_ROOT/deploy/$f")
+done
+if [ "${#files[@]}" -gt 0 ]; then
+  docker compose -p "$GATEWAY_PROJECT" "${files[@]}" config 2>&1 | redact > "$WORK/gateway.compose.live.yml"
+fi
+
+# 4. state shape only (names and sizes, never contents)
+{ ls -la "$SR_ROOT/state" 2>&1; stat -c '%a %U %n' "$SR_ROOT/state/clients.json" "$SR_ROOT/state/registry.json" 2>&1; } > "$WORK/state-listing.txt"
+
+# 5. can the host pull from GHCR? (outbound HTTPS only, no credentials sent)
+{ curl -sS -o /dev/null -w 'ghcr.io/v2/ -> HTTP %{http_code}\n' --max-time 10 https://ghcr.io/v2/ 2>&1; } > "$WORK/ghcr-reachability.txt"
+
+note "Console stack 19 is a Portainer stack: copy its file by hand (Stacks, sovereign-router-console, Editor) with secrets removed."
+mkdir -p "$OUT_DIR"
+OUT="$OUT_DIR/sr-baseline-$STAMP.tgz"
+tar czf "$OUT" -C "$(dirname "$WORK")" "sr-baseline-$STAMP"
+chmod 600 "$OUT"
+echo "Wrote $OUT"
+tar tzf "$OUT"

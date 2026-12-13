@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# install: put sr-deploy on this host. Safe to re-run; never overwrites an existing /etc/sr-deploy.conf.
+#   sudo deploy/pipeline/install            (PREFIX= and ETC= exist for testing)
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+: "${PREFIX:=/usr/local/sbin}"
+: "${ETC:=/etc}"
+install -d -m 755 "$PREFIX"
+install -m 755 "$here/sr-deploy" "$PREFIX/sr-deploy"
+install -m 755 "$here/smoke.sh" "$PREFIX/sr-smoke"
+if [ -e "$ETC/sr-deploy.conf" ]; then
+  echo "$ETC/sr-deploy.conf already exists; left as it is."
+else
+  install -m 600 "$here/sr-deploy.conf.example" "$ETC/sr-deploy.conf"
+  echo "Created $ETC/sr-deploy.conf from the example. Edit it before the first apply."
+fi
+echo "Installed $PREFIX/sr-deploy and $PREFIX/sr-smoke."
+echo "Allow-list these three commands in the maintenance SSH, and nothing broader:"
+echo "  sr-deploy status"
+echo "  sr-deploy apply <release>"
+echo "  sr-deploy rollback"

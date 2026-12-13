@@ -315,7 +315,7 @@ def nav(current=None):
         active = ' aria-current="page"' if url == current else ''
         return f'<a href="{url}"{active}>{label}</a>'
 
-    primary=[('/','Dashboard'),('/providers','Providers'),('/models','Models'),('/clients','Clients'),('/policy','Rules'),('/observability','Observability'),('/changes','Changes'),('/backup','Backup'),('/settings','Settings')]
+    primary=[('/','Dashboard'),('/providers','Providers'),('/models','Models'),('/clients','Clients'),('/policy','Rules'),('/health','Health'),('/alerts','Alerts'),('/traces','Traces'),('/observability','Observability'),('/changes','Changes'),('/backup','Backup'),('/settings','Settings')]
     tools=[('/review','Route review'),('/approvals','Awaiting approval'),('/pricing','Pricing'),('/capabilities','Capabilities')]
     return ('<nav aria-label="Main"><div class=g>'+''.join(link(u,l) for u,l in primary)+'</div>'
             '<div class="g tools"><span>Tools</span>'+''.join(link(u,l) for u,l in tools)+'</div></nav>')
@@ -1458,3 +1458,113 @@ async def remove_provider(req:Request):
     routes=f'The keeper switches off {chosen["enabled"]} enabled routes within a minute (see "Last wizard run" on <a href=/providers/wizard>Add a provider</a>); the registry is backed up first and nothing is deleted.' if queued else 'It had no enabled routes.'
     return page('Provider removed',nav('/providers')+f'<p>{escape(name)} is removed from service. {routes}</p><p>{escape(applied)}</p>'
                 +'<p>To put it back: save its key again on <a href=/settings/keys>API keys</a> (or restore the previous key) and switch the routes back on.</p>')
+
+
+# ---------------------------------------------------------------- health, alerts, traces
+# Read-only views of what the gateway already knows (/admin/health, /admin/alerts/recent, /admin/traces).
+# The router admin key is typed for each view and forwarded once; it is never stored or logged. Traces hold
+# routing facts only (client, model, status, tokens, cost, skip reasons), never prompt or reply text.
+class NoRedirectOpener(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*a):return None
+
+def admin_get(path,key):
+    """(ok, data or error text). Short timeout, no redirects, no proxies, body capped."""
+    base=os.environ.get('HEALTH_URL','http://192.168.0.166:6075/health').rsplit('/health',1)[0]
+    request=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+key,'Accept':'application/json'})
+    try:
+        with urllib.request.build_opener(NoRedirectOpener,urllib.request.ProxyHandler({})).open(request,timeout=6) as resp:
+            return True,json.loads(resp.read(5_000_000))
+    except HTTPError as e:
+        return False,'The router rejected that admin key.' if e.code==401 else f'The router returned HTTP {e.code}.'
+    except (OSError,ValueError):
+        return False,'The router could not be reached, or its answer was not readable.'
+
+def view_form(row,action,intro,extra=''):
+    return (f'<p>{intro}</p><form method=post action={action} class=filters>{hidden(row[0])}{extra}'
+            f'<label>Router admin key<input type=password name=admin_key autocomplete=new-password required></label><button>Load</button></form>')
+
+async def view_data(req,path_for):
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed,None
+    _,csrf,fields=signed
+    key=fields.get('admin_key','').strip()
+    if not usable_key(key):return None,('bad','That does not look like the router admin key.',csrf,fields)
+    ok,data=await asyncio.to_thread(admin_get,path_for(fields),key)
+    return None,('ok' if ok else 'bad',data,csrf,fields)
+
+def fmt_ts(ts):
+    return time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(ts)) if ts else '—'
+
+@app.get('/health')
+async def health_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    h=HEALTH['data']
+    summary='<p class=empty>The gateway could not be read just now.</p>' if not h else ''.join([
+        '<div class=cards>',
+        f'<div><span>Gateway</span><b>{escape(h.get("version","?"))}</b></div>',
+        f'<div><span>Routes</span><b>{escape(h.get("registry_models","?"))}</b></div>',
+        f'<div><span>Resting now</span><b>{escape((h.get("breaker") or {}).get("resting_entries","?"))}</b></div>',
+        f'<div><span>Alert chain</span><b>{escape((h.get("alert_chain") or {}).get("status","?"))}</b></div></div>'])
+    return page('Health',nav('/health')+summary+'<h2>Every route</h2>'+view_form(row,'/health','Shows each enabled route: whether it is resting after errors, its requests and failures in the last 24 hours, average upstream time and when it was last used. Resting routes are tried last, never removed.'))
+
+@app.post('/health')
+async def health_load(req:Request):
+    early,out=await view_data(req,lambda f:'/admin/health')
+    if early:return early
+    state,data,csrf,_=out
+    if state=='bad':return page('Health',nav('/health')+f'<p>{escape(data)}</p><p><a href=/health>Back</a></p>',502)
+    rows=sorted(data['routes'],key=lambda r:(r['resting'] is None,-r['failures_24h'],r['id']))
+    body=[(r['id'],r['provider'],r['lane'],('Resting ('+r['resting']+')') if r['resting'] else 'Healthy',r['requests_24h'],r['failures_24h'],
+           f'{r["avg_upstream_ms"]} ms' if r['avg_upstream_ms'] is not None else '—',fmt_ts(r['last_request_ts'])) for r in rows]
+    resting=sum(1 for r in rows if r['resting'])
+    note='' if data.get('enforced') else '<p>The failure breaker is observing only on this router, so no route is ever shown as resting.</p>'
+    return page('Health',nav('/health')+f'<p>{len(rows)} enabled routes, {resting} resting. Checked {fmt_ts(data.get("generated_at"))}.</p>{note}'
+                +table(['Route','Provider','Lane','State','Requests 24 h','Failures 24 h','Avg upstream','Last request'],body))
+
+@app.get('/alerts')
+async def alerts_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    h=HEALTH['data']
+    chain=(h or {}).get('alert_chain') or {}
+    state='The alert chain status could not be read.' if not h else f'Alert chain: {chain.get("status","?")}. Daily targets alert; they never block a request.'
+    days='<label>Days<select name=days><option>1</option><option selected>7</option><option>30</option></select></label>'
+    return page('Alerts',nav('/alerts')+f'<p>{escape(state)}</p>'+view_form(row,'/alerts','Lists the alerts the router raised (cost warnings, provider spend, emergency level), newest first. Viewing this does not count as the alert-chain check.',days))
+
+@app.post('/alerts')
+async def alerts_load(req:Request):
+    early,out=await view_data(req,lambda f:'/admin/alerts/recent?days='+str(int(f['days']) if f.get('days','').isdigit() else 7))
+    if early:return early
+    state,data,_,fields=out
+    if state=='bad':return page('Alerts',nav('/alerts')+f'<p>{escape(data)}</p><p><a href=/alerts>Back</a></p>',502)
+    rows=[(fmt_ts(a['ts']),a['kind'],a['scope'],a['message']) for a in data['alerts']]
+    return page('Alerts',nav('/alerts')+f'<p>{len(rows)} alerts in the last {escape(fields.get("days","7"))} days.</p>'+table(['When','Kind','Scope','Message'],rows,'No alerts in this period.'))
+
+@app.get('/traces')
+async def traces_screen(req:Request):
+    row=private(req)
+    if not row:return signin()
+    extra='<label>Client (optional)<input name=client autocomplete=off></label><label>Model id (optional)<input name=model autocomplete=off></label><label><input type=checkbox name=failed value=1> Failures only</label>'
+    return page('Traces',nav('/traces')+view_form(row,'/traces','The router\'s most recent routing decisions (last 24 hours, up to 100): who asked, which route answered, why others were skipped, speed, tokens and cost. Prompts and replies are never recorded.',extra))
+
+@app.post('/traces')
+async def traces_load(req:Request):
+    def path(f):
+        q={'limit':100}
+        if re.fullmatch(r'[A-Za-z0-9_.:/-]{1,80}',f.get('client','').strip()):q['client']=f['client'].strip()
+        if re.fullmatch(r'[A-Za-z0-9_.:/-]{1,120}',f.get('model','').strip()):q['model']=f['model'].strip()
+        if f.get('failed')=='1':q['failed']=1
+        return '/admin/traces?'+urllib.parse.urlencode(q)
+    early,out=await view_data(req,path)
+    if early:return early
+    state,data,_,_=out
+    if state=='bad':return page('Traces',nav('/traces')+f'<p>{escape(data)}</p><p><a href=/traces>Back</a></p>',502)
+    rows=[]
+    for t in data['traces']:
+        lat=t['latency_ms']
+        skipped='; '.join(f'{s.get("model","?")}: {s.get("reason","?")}' for s in t['skipped'][:3])+(' …' if len(t['skipped'])>3 else '')
+        outcome=str(t['status'])+(' escalated' if t['escalated'] else '')+(' upstream failed' if t['upstream_failure'] else '')
+        rows.append((fmt_ts(t['ts']),t['client'],t['model'] or '—',t['lane'] or '—',t['task_class'],outcome,
+                     f'{round(lat["upstream"])} ms',f'{t["tokens"]["input"]}/{t["tokens"]["output"]}',f'${t["cost_usd"]:.5f}',skipped or '—'))
+    return page('Traces',nav('/traces')+f'<p>{len(rows)} requests, newest first.</p>'+table(['When','Client','Route','Lane','Task','Result','Upstream','Tokens in/out','Cost','Skipped (first 3)'],rows,'No requests match in the last 24 hours.'))

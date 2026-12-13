@@ -25,6 +25,10 @@ Console remove-provider action (no gateway or routing change): Providers > "Remo
 `<provider>.key.prev` (restorable from API keys), the keeper switches off the provider's routes (nothing deleted, registry
 backed up first), and a custom provider's definition is dropped only on request. See `console/README.md`.
 
+Gateway admin read views (no routing change): `GET /admin/health` (per-route resting state and 24 h outcomes),
+`GET /admin/traces` (recent routing decisions, scalars only) and `GET /admin/alerts/recent` (alert history that does not
+count as the alert-chain heartbeat). Console Health, Alerts and Traces pages use them. See `console/README.md`.
+
 ## v0.15.0 (2026-12-09)
 
 Decision J-2 ruled yes by the owner: failure memory now acts.

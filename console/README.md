@@ -124,3 +124,15 @@ placeholders that say what is not built yet. A status strip under the header rea
 
 Optional environment: `HEALTH_URL` (default `http://192.168.0.166:6075/health`),
 `METRICS_URL` (default `http://192.168.0.166:9465/metrics`), `POLICY_SHADOW_URL`.
+
+## Health, Alerts and Traces
+
+Three read-only pages over new gateway admin endpoints (`/admin/health`, `/admin/alerts/recent`, `/admin/traces`;
+admin key, no key material, no prompt or reply text). The router admin key is typed for each load, forwarded once and
+never stored.
+
+- **Health**: every enabled route with resting state (failure breaker), requests and failures in the last 24 h, average
+  upstream time and last request. Resting routes list first. Resting routes are tried last, never removed.
+- **Alerts**: the alerts the router raised (1, 7 or 30 days). Viewing does not count as the alert-chain check.
+- **Traces**: the latest 100 routing decisions in the last 24 h, filter by client, route or failures only. Held in the
+  gateway's in-memory ring, so a gateway restart clears it.

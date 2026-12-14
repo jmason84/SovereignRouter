@@ -144,6 +144,17 @@ def test_status_reports_drift(env):
     assert r.returncode == 1 and "DRIFT gateway" in r.stdout
 
 
+def test_status_ignores_hand_made_folders_in_releases(env):
+    """VM103 keeps releases/hermes-exclusion-live-76508f1/ (a gateway.py), which sorts after every timestamp."""
+    e, fake, release, root = env
+    (root / "releases" / "hermes-exclusion-live-76508f1").mkdir(parents=True)
+    assert "no recorded release" in run((e,), "status").stdout
+    e["CONSOLE_IMAGE"] = NEW_C
+    assert run((e,), "apply", str(release)).returncode == 0
+    r = run((e,), "status")
+    assert r.returncode == 0 and "last release:    sha-abc1234" in r.stdout and "no drift" in r.stdout
+
+
 # ---------------------------------------------------------------- capture-baseline, install, smoke
 PIPE = SCRIPT.parent
 SECRET = "sk-live-VERYSECRETVALUE123456"

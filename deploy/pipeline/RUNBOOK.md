@@ -24,7 +24,7 @@ a new image alone changes nothing. The cutover registry support those copies car
    It is already filled in for VM103 (gateway only to start; the console line is commented).
 2. Smoke keys: `install -m 600 /dev/null /etc/sr-smoke.keys`, then `echo 'hermes=<hermes client key>' >> /etc/sr-smoke.keys`
    (one `name=key` line per client family; the key is read by the script and never printed).
-3. Allow-list in the maintenance SSH exactly: `sr-deploy status`, `sr-deploy apply <release>`, `sr-deploy rollback`.
+3. `/etc/sr-deploy.conf` is mode 600, so run `sudo sr-deploy ...` (as `jordan` it says Permission denied; that is expected). Allow-list in the maintenance SSH exactly: `sr-deploy status`, `sr-deploy apply <release>`, `sr-deploy rollback`.
 
 ## D. Dry run, then the real release
 Gateway first, console second, with a pause between them.

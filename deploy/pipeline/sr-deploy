@@ -97,7 +97,10 @@ redeploy() { # file with GATEWAY_IMAGE / CONSOLE_IMAGE
 cmd_status() {
   local g c; g=$(running_image "$GATEWAY_CONTAINER"); c=$(running_image "$CONSOLE_CONTAINER")
   echo "gateway running: ${g:-none}"; echo "console running: ${c:-none}"
-  local last; last=$(ls -1d "$SR_RELEASES"/*/ 2>/dev/null | sort | tail -1 || true)
+  # Only directories that hold a release.env count: releases/ also holds hand-made folders such as
+  # hermes-exclusion-live-76508f1 that sort after every timestamped release.
+  local last; last=$(ls -1 "$SR_RELEASES"/*/release.env 2>/dev/null | sort | tail -1 || true)
+  last=${last%/release.env}
   if [ -n "$last" ] && [ -f "$last/release.env" ]; then
     . "$last/release.env"
     echo "last release:    ${RELEASE_TAG:-?} (${SOURCE_SHA:-?}) in $last"

@@ -226,3 +226,22 @@ def _console_never_reaches_the_live_exporter(monkeypatch):
     """Console tests must not call the real metrics exporter or start the background sampler."""
     monkeypatch.setenv("METRICS_URL", "http://127.0.0.1:9/metrics")
     monkeypatch.setenv("METRICS_SAMPLE_SECONDS", "0")
+
+
+# The shipped src/registry.json is a seed: its `verified_until` dates pass on the wall clock (the live
+# registry is renewed by the keeper), which used to turn the routing tests red overnight on 2026-12-14.
+# Every is_verified() call in the suite is therefore judged on a fixed day (the gateway passes the wall clock
+# in, so the argument is ignored here). No test relies on an entry expiring in real time.
+SEED_DAY = "2026-12-12 12:00:00"
+
+
+@pytest.fixture(autouse=True)
+def _seed_registry_is_verified_on_a_fixed_day(monkeypatch):
+    import time as _time
+    from registry import ModelEntry
+    fixed = _time.mktime(_time.strptime(SEED_DAY, "%Y-%m-%d %H:%M:%S"))
+    original = ModelEntry.is_verified
+
+    def is_verified(self, now=None):
+        return original(self, fixed)
+    monkeypatch.setattr(ModelEntry, "is_verified", is_verified)

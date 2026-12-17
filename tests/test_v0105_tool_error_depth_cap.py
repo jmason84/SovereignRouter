@@ -160,7 +160,7 @@ def test_latest_tool_error_uses_new_detector():
 # ----------------------------------------------------------------------
 def test_constants():
     assert MAX_UPSTREAM_ATTEMPTS == 6
-    assert SPILLWAY_RESERVED_ATTEMPTS == 2
+    assert SPILLWAY_RESERVED_ATTEMPTS == 2  # paid + premium last-resort reserve (v0.15.2 cascade; larger would preempt the wall-intact step-up)
 
 
 def _lanes_by_model():
@@ -193,7 +193,9 @@ def test_depth_cap_bounds_total_attempts(tmp_path, stream):
         else:
             assert "rate_limited" in r.text
         rec = app.state.telemetry.recent(0)[-1]
-    assert len(calls) <= MAX_UPSTREAM_ATTEMPTS
+    # v0.15.2: one final-rung extension attempt may exceed the cap
+    # so premium/excluded last resort stays reachable.
+    assert len(calls) <= MAX_UPSTREAM_ATTEMPTS + 1
     assert any(s.startswith("fallback_depth_cap") for s in rec.signals) \
         or len(calls) < MAX_UPSTREAM_ATTEMPTS
 
@@ -238,7 +240,7 @@ def test_depth_cap_env_override(tmp_path, monkeypatch):
         client.post("/v1/chat/completions",
                     json=chat_body("summarise this paragraph about cats"),
                     headers=auth("hermes"))
-    assert len(calls) <= 3
+    assert len(calls) <= 4  # cap 3 + one final-rung extension (v0.15.2)
 
 
 def test_first_success_unaffected(tmp_path):
@@ -254,20 +256,16 @@ def test_first_success_unaffected(tmp_path):
 
 
 # ----------------------------------------------------------------------
-# 3. no premium on congestion
+# 3. premium last resort on congestion (v0.15.2 cascade)
 # ----------------------------------------------------------------------
 @pytest.mark.parametrize("who", ["openclaw", "hermes"])
 @pytest.mark.parametrize("stream", [False, True])
-def test_congestion_never_reaches_premium(tmp_path, who, stream):
-    holder = {}
-
-    def handler(model, body, n):
-        if _lane_of(holder["app"], model) == "premium":
-            raise AssertionError("premium called on congestion")
-        return _all_fail(model, body, n)
-
-    app, calls = build_recording_app(tmp_path, handler)
-    holder["app"] = app
+def test_congestion_cascade_reaches_premium_last(tmp_path, who, stream):
+    # v0.15.2 never-dead-end cascade (owner ruling 2026-12-16)
+    # supersedes v0.10.5's never-premium-on-congestion: when free
+    # and cheap all fail upstream, premium is attempted as the last
+    # in-policy rung — after cheaper attempts, never before them.
+    app, calls = build_recording_app(tmp_path, _all_fail)
     app.state.cfg.max_upstream_attempts = 60   # let every pass run fully
     with TestClient(app) as client:
         client.post("/v1/chat/completions",
@@ -275,8 +273,11 @@ def test_congestion_never_reaches_premium(tmp_path, who, stream):
                                    stream=stream),
                     headers={**auth(who), **L4})
         rec = app.state.telemetry.recent(0)[-1]
-    assert all(_lane_of(app, c["model"]) != "premium" for c in calls)
-    assert any(s.get("reason") == "premium_not_required_congestion"
+    lanes = [_lane_of(app, c["model"]) for c in calls]
+    assert "premium" in lanes
+    first_premium = lanes.index("premium")
+    assert any(lane == "paid" for lane in lanes[:first_premium])
+    assert any(s.get("reason") == "premium_last_resort"
                for s in rec.skipped)
 
 

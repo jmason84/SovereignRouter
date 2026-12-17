@@ -135,7 +135,10 @@ def test_f15_sensitive_no_candidate_alerts(tmp_path):
     with TestClient(app) as tc:
         r = tc.post("/v1/chat/completions", json=chat_body(SENSITIVE_TEXT),
                     headers=auth("hermes"))
-    assert r.status_code == 429
+    # v0.15.2: zero-eligible is 503 no_eligible_model, not a 429
+    # rate-limit claim; the F-15 outcome alert still fires.
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "no_eligible_model"
     alerts = _alerts(app, "sensitive_no_cleared_provider")
     assert len(alerts) == 1
     assert "NO candidate" in alerts[0]["message"]

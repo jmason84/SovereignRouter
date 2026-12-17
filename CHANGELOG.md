@@ -9,6 +9,30 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## Unreleased
 
+## v0.15.2 (2026-12-16)
+
+Zero-eligible sensitive turns + honest errors + deepinfra clearance
+(owner orders 2026-12-16, Dec 15–16 incident):
+
+- The paid spillway (and quality-first step-up) now engages for
+  unknown-model auto-selection — model strings that are neither a
+  router alias nor a registry id. Normal selection always treated
+  those as auto, but the spillway gate required an alias, so Hermes'
+  production model string never spilled: sensitive long-context
+  turns over ~92k tokens found zero eligible candidates and
+  hard-failed with a misleading 429. Explicit pins and explicit
+  premium still never spill.
+- Zero candidates after the spillway pass for eligibility reasons
+  (sensitivity wall, context fit, quality floor, disabled/excluded
+  entries) now returns 503 `no_eligible_model` naming the condition,
+  with no Retry-After. Genuine provider rate-limit exhaustion keeps
+  429 `rate_limited` + Retry-After.
+- DeepInfra is cleared in `sensitive_cleared_providers` fleet-wide
+  (production clients.json; the F-15 decision held since 2026-11-15).
+  Cleared-provider sensitive serves are inside the wall and no
+  longer raise `sensitive_no_cleared_provider`; uncleared paid
+  spillway serves still do.
+
 ## v0.15.1 (2026-12-13)
 
 429 fixes (owner-approved 2026-12-13):

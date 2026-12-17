@@ -156,13 +156,15 @@ def test_pin_sensitive_uncleared_premium_entry_blocked(tmp_path):
     # Pinning a premium entry by name makes the request an explicit
     # premium request (premium_only selection), so with the pin walled
     # there is no eligible premium candidate left: the turn refuses
-    # (429) rather than leaking sensitive data to the uncleared entry
+    # (503 no_eligible_model since v0.15.2) rather than leaking
+    # sensitive data to the uncleared entry
     # or silently downgrading. Shadow predicts exactly that (no route).
     body = chat_body(SENSITIVE_TEXT + " [case x3]",
                      model="deepseek/deepseek-v4-pro")
     shadow, r, app = _shadow_then_live(tmp_path, auth("openclaw"), body)
     assert shadow["would_route_to"] is None
-    assert r.status_code == 429
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "no_eligible_model"
     assert {"model": "deepseek/deepseek-v4-pro",
             "reason": "pin_blocked:sensitive_not_cleared"} in shadow["skipped"]
     rec = _last_record(app)

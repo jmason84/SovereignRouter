@@ -12,6 +12,12 @@ Pipeline (spec "Request pipeline"):
 Error contract (spec "Interfaces"):
   * 429 with Retry-After + skip reasons ONLY when every candidate is
     rate-limited by its provider or failing;
+  * 503 ``no_eligible_model`` when selection (spillway included)
+    yields zero candidates for ELIGIBILITY reasons — sensitivity
+    wall, context fit, quality floor, disabled/excluded entries —
+    and nothing was rate-limited or attempted (v0.15.2: the
+    Dec 15–16 incident, where sensitive long-context turns were
+    told "rate-limited" while no limit existed);
   * 413 ONLY when no eligible model can ever fit the request;
   * 403 for lanes the client may not use (incl. explicit premium without
     permission, and an active manual killswitch).
@@ -30,6 +36,16 @@ Free-first / paid-spillway waterfall (v0.5.5, owner ruling 2026-11-07):
   vetoes. Spillway serves are recorded as escalations with the reason
   "free_exhausted_paid_fallthrough". This generalises and replaces
   the v0.5.3 sensitive no-candidate rescue — one mechanism, not two.
+  Auto-selection includes model strings that are neither an alias
+  nor a registry id (v0.15.2, owner order 2026-12-16): normal
+  selection always treated those as auto, but the spillway gate
+  required an alias, so Hermes' production model string never
+  spilled and zero-eligible sensitive long-context turns hard-failed.
+  Explicit pins and explicit premium still never spill. The same
+  order cleared deepinfra in ``sensitive_cleared_providers``
+  fleet-wide (production clients.json — the F-15 decision held
+  since 2026-11-15): cleared-provider sensitive serves are inside
+  the wall and raise no sensitive_no_cleared_provider alert.
 
 SiliconFlow non-sensitive paid slot (v0.5.6, owner ruling 2026-11-07):
   SiliconFlow joins the paid pool at half of Z.ai direct's GLM-5.3
@@ -116,7 +132,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.15.1"
+VERSION = "0.15.2"
 log = logging.getLogger("sovereign.gateway")
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
@@ -1190,14 +1206,21 @@ def note_sensitive_paid_serve(app: FastAPI, record: RouteRecord,
     the governor's daily sensitive_posture_digest."""
     if record.data_class != "sensitive" or entry.lane not in ("paid", "premium"):
         return
+    if entry.sensitive_cleared or \
+            entry.provider in client.sensitive_cleared_providers:
+        # Owner-cleared provider (deepinfra, cleared fleet-wide
+        # 2026-12-16): the serve is inside the sensitive wall, so
+        # there is no F-15 outcome to report.
+        return
     app.state.store.add_alert(
         "sensitive_no_cleared_provider", client.id,
         f"sensitive_paid_serve:{client.id}",
         f"Client {client.id}: sensitive request SERVED on the "
-        f"{entry.lane} lane via {entry.id} (${cost:.4f}) — no "
-        "owner-cleared provider exists, so the v0.5.5 spillway served "
-        "it uncleared as a last resort. (F-15: this alert fires on "
-        "the outcome, not on the empty clearance list.)")
+        f"{entry.lane} lane via {entry.id} (${cost:.4f}) — provider "
+        f"{entry.provider} is not owner-cleared for this client, so "
+        "the v0.5.5 spillway served it uncleared as a last resort. "
+        "(F-15: this alert fires on the outcome, not on the empty "
+        "clearance list.)")
 
 
 def note_stream_abort(app: FastAPI, entry: ModelEntry) -> None:
@@ -2276,7 +2299,7 @@ def create_app(config: Optional[GatewayConfig] = None,
         # Paid spillway (v0.5.5): shadow must predict what the live
         # path would do — a zero-candidate decision here would be a
         # served paid turn live. Same gate as chat_completions.
-        if not candidates and alias is not None and alias != "premium" \
+        if not candidates and alias != "premium" \
                 and explicit_entry is None \
                 and not (explicit_premium and premium_permitted):
             spill_candidates, spill_skipped = build_spillway_candidates(
@@ -2640,15 +2663,20 @@ def create_app(config: Optional[GatewayConfig] = None,
         # the turn instead of a 429 — the generalisation of the
         # v0.5.3 sensitive rescue (same situation, 2026-11-04 bursts;
         # industrialised by the 2026-11-06 hermes triage dead end) to
-        # every client and data class. Alias-based auto-selection
-        # only: explicit premium requests and explicit model pins keep
-        # their existing semantics and never spill — the pass is not a
-        # premium unlock. The response functions also engage it (via
-        # spillway_builder) when free candidates existed but every
-        # attempt failed upstream.
+        # every client and data class. Auto-selection only: explicit
+        # premium requests and explicit model pins keep their existing
+        # semantics and never spill — the pass is not a premium
+        # unlock. Auto-selection includes unknown model strings
+        # (neither alias nor registry id): normal selection already
+        # serves those as auto, and gating the spillway on
+        # ``alias is not None`` is what hard-failed Hermes'
+        # zero-eligible sensitive long-context turns on Dec 15–16
+        # (v0.15.2, owner order 2026-12-16). The response functions
+        # also engage it (via spillway_builder) when free candidates
+        # existed but every attempt failed upstream.
         premium_only_mode = explicit_premium and premium_permitted
         spillway_allowed = bool(
-            alias is not None and alias != "premium"
+            alias != "premium"
             and explicit_entry is None and not premium_only_mode)
 
         def spillway_builder(exclude_ids: frozenset):
@@ -2707,6 +2735,19 @@ def create_app(config: Optional[GatewayConfig] = None,
                 record.signals.append("tier_shadow_error")
 
         if not candidates:
+            # v0.15.2 honest error (owner order 2026-12-16): zero
+            # candidates after the spillway pass is usually an
+            # ELIGIBILITY outcome — sensitivity wall, context fit,
+            # quality floor, disabled/excluded entries — with nothing
+            # rate-limited and nothing attempted. Calling that
+            # "rate-limited" sent the owner chasing a limit that did
+            # not exist (Dec 15–16). Only when a provider rate limit
+            # is among the binding skip reasons does the spec 429
+            # contract apply; otherwise 503 no_eligible_model, no
+            # Retry-After (an immediate retry cannot change
+            # eligibility).
+            rate_limited = any(
+                s["reason"].startswith("rate_limited") for s in skipped)
             if data_class == "sensitive":
                 # F-15 (v0.9.1) outcome alert: a sensitive request
                 # that finds no candidate at all is a real event —
@@ -2715,18 +2756,25 @@ def create_app(config: Optional[GatewayConfig] = None,
                     "sensitive_no_cleared_provider", client.id,
                     f"sensitive_no_candidate:{client.id}",
                     f"Client {client.id}: sensitive request found NO "
-                    "candidate at all (429) — the sensitive wall and "
-                    "provider limits left nothing eligible, and no "
-                    "owner-cleared provider exists. (F-15: this alert "
-                    "fires on the outcome, not on the empty clearance "
-                    "list.)")
-            record.status = 429
+                    "candidate at all — the sensitive wall, context/"
+                    "quality constraints and provider limits left "
+                    "nothing eligible. (F-15: this alert fires on the "
+                    "outcome, not on the empty clearance list.)")
             record.upstream_failure = True
+            if rate_limited:
+                record.status = 429
+                telemetry.write(record)
+                return _err(429, "all candidate models are rate-limited or unavailable",
+                            "rate_limited",
+                            {"skipped": skipped, "level": level, "task_class": task_class},
+                            headers={"Retry-After": "60"})
+            record.status = 503
             telemetry.write(record)
-            return _err(429, "all candidate models are rate-limited or unavailable",
-                        "rate_limited",
-                        {"skipped": skipped, "level": level, "task_class": task_class},
-                        headers={"Retry-After": "60"})
+            return _err(503, "no eligible model for this turn's "
+                        "sensitivity, context and quality constraints "
+                        "(nothing was rate-limited; see skipped reasons)",
+                        "no_eligible_model",
+                        {"skipped": skipped, "level": level, "task_class": task_class})
 
         # Estimated cost recorded pre-call (governor), corrected post-call.
         first = candidates[0]

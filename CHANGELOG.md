@@ -9,6 +9,26 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## Unreleased
 
+DeepInfra enablement pass (owner order 2026-12-16; live-registry
+change, no gateway version bump — production remains v0.15.2):
+
+- 77 DeepInfra models probed (chat 200 with content + valid tool
+  call) and enabled in the live registry: 575 entries / 466
+  enabled, DeepInfra 87 entries / 86 enabled (was 14 / 9). As the
+  cleared sensitive provider, this is the sensitive bench depth:
+  64 enabled models with context >=200k, 31 >=1M, 80 tool-bearing,
+  all inside the wall with no F-15 alert. Probe spend $0.0529;
+  tencent/Hy4 429 both rounds, not enabled.
+- Keeper flag repair: three DeepInfra entries carried
+  keeper-default spillway_sensitive_excluded (one also
+  public_data_only), barring them from sensitive traffic despite
+  the fleet-wide clearance. Flags removed, sensitive_cleared set.
+- Live-575 vs git-seed-170 registry reconciliation remains owed;
+  this pass lives in the live file and
+  `docs/DEEPINFRA-ENABLEMENT-2026-12-16.md`, not in
+  `src/registry.json`.
+
+
 ## v0.15.2 (2026-12-16)
 
 Zero-eligible sensitive turns + honest errors + deepinfra clearance

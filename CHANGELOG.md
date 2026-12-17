@@ -9,6 +9,23 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## Unreleased
 
+OpenRouter enablement pass (owner order 2026-12-16; live-registry
+change, no gateway version bump — production remains v0.15.2):
+
+- 264 paid OpenRouter models probed (chat 200 with content) and
+  enabled in the live registry: 502 entries / 389 enabled,
+  OpenRouter 285 enabled. Prices/context refreshed from the fresh
+  441-model catalog; quality scores are labeled seeds; all 264
+  remain `spillway_sensitive_excluded`.
+- Verification found 263 of the 264 carrying `public_data_only:
+  true` from the Dec 15 catalog cutover — unreachable for every
+  internal-default client. Flipped to false same night (paid-route
+  convention); sensitive posture unchanged.
+- Live-502 vs git-seed-170 registry reconciliation remains owed;
+  this pass lives in the live file and
+  `docs/OPENROUTER-ENABLEMENT-2026-12-16.md`, not in
+  `src/registry.json`.
+
 ## v0.15.2 (2026-12-16)
 
 Zero-eligible sensitive turns + honest errors + deepinfra clearance

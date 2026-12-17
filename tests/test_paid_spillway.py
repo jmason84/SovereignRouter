@@ -280,27 +280,26 @@ def test_gpt55_reached_only_when_cheaper_paid_ineligible(tmp_path):
 # ----------------------------------------------------------------------
 # the quality floor still binds inside the pass
 # ----------------------------------------------------------------------
-def test_quality_floor_still_enforced_in_spillway(tmp_path):
-    # EVERY model flattened to quality 3, premium included: the
-    # spillway must not serve a below-floor paid model — the turn
-    # still refuses (503 no_eligible_model since v0.15.2: nothing
-    # was rate-limited), with the empty pass visible in the skip list.
+def test_quality_floor_relaxed_only_as_final_rung(tmp_path):
+    # EVERY model flattened to quality 3, premium included. The
+    # quality floor binds every in-policy rung; only when nothing
+    # meets it does the final rung serve the best available quality
+    # (never-dead-end cascade, owner ruling 2026-12-16 — supersedes
+    # the pre-v0.15.2 refusal premise of this test).
     reg = _registry_below_l4(tmp_path, premium_quality=3)
     app, calls = build_recording_app(tmp_path, _ok_handler, registry_path=reg)
     with TestClient(app) as client:
         r = client.post("/v1/chat/completions",
                         json=chat_body(SENSITIVE_TEXT),
                         headers={**auth("hermes"), **L4})
-    assert r.status_code == 503
-    assert r.json()["error"]["code"] == "no_eligible_model"
-    assert calls == []  # no upstream attempt, paid included
+    assert r.status_code == 200
+    assert len(calls) == 1  # exactly one upstream attempt
     rec = _last_record(app)
-    assert rec.status == 503
-    assert rec.escalated is False
-    assert rec.escalation_reasons == []
+    assert rec.status == 200
+    assert rec.escalation_reasons == [SPILLWAY]
     assert {"model": "-", "reason": "paid_spillway_pass"} in rec.skipped
-    assert {"model": "deepinfra/deepseek-v4-flash",
-            "reason": "quality_below_required"} in rec.skipped
+    assert {"model": "-", "reason": "quality_floor_relaxed_last_resort"} \
+        in rec.skipped
 
 
 def test_spillway_level5_quality5_serves_premium(tmp_path):
@@ -401,10 +400,13 @@ def test_all_fail_including_spillway_still_429(tmp_path):
                         headers={**auth("hermes"), **L4})
     assert r.status_code == 429
     assert r.headers.get("Retry-After") == "60"
-    # the free candidate AND spillway entries were all attempted
+    # the free candidate AND spillway entries were all attempted,
+    # premium included as last resort (v0.15.2 never-dead-end
+    # cascade: premium is attempted after cheap, inside the cap)
     attempted = {c["model"] for c in calls}
     assert "openai/gpt-oss-120b" in attempted
-    assert "deepseek-ai/DeepSeek-V4-Flash" in attempted
+    assert "deepseek-ai/DeepSeek-V4-Flash-0731" in attempted
+    assert "gpt-5.5" in attempted
     rec = _last_record(app)
     assert rec.status == 429
     assert SPILLWAY in rec.escalation_reasons

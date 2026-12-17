@@ -59,13 +59,13 @@ def test_cheapest_paid_402_alerts_lane_dead_and_cascade_continues(tmp_path):
                         json=chat_body(BIG_SENSITIVE_TEXT),
                         headers={**auth("hermes"), **L4})
         assert r.status_code == 200
-        # Cheapest paid attempted first, then the next rung up.
-        # 2026-12-09 (Tier-1 import): deepseek/deepseek-flash joined
-        # the paid order ahead of DeepInfra's V4 Flash 0731 and is
-        # now the cascade's second rung.
+        # Cheapest paid attempted first; its 402 burns the account
+        # scope, so the cascade steps over the burned cheap rungs to
+        # premium last-resort (v0.15.2 never-dead-end cascade)
+        # instead of dead-ending.
         assert [c["model"] for c in calls][:2] == [
-            "openai/gpt-oss-120b", "deepseek-flash"]
-        assert r.headers["X-Sovereign-Model"] == "deepseek/deepseek-flash"
+            "openai/gpt-oss-120b", "deepseek-v4-pro"]
+        assert r.headers["X-Sovereign-Model"] == "deepseek/deepseek-v4-pro"
         dead = _alerts(app, "lane_dead")
         assert len(dead) == 1 and "deepinfra" in dead[0]["message"]
         # A second identical turn does not duplicate the day's alert.

@@ -32,6 +32,17 @@ Zero-eligible sensitive turns + honest errors + deepinfra clearance
   Cleared-provider sensitive serves are inside the wall and no
   longer raise `sensitive_no_cleared_provider`; uncleared paid
   spillway serves still do.
+- Never-dead-end cascade (owner ruling 2026-12-16, same night):
+  free exhausted/ineligible → cheap → premium regardless of price
+  (premium last resort for every client, Hermes included, after two
+  paid attempts plus one final-rung budget extension;
+  supersedes v0.10.5 premium-on-congestion strip) → quality-floor-
+  relaxed rung (best available quality first) → sensitivity-excluded
+  absolute last resort for sensitive turns ("Serve it — getting the
+  job done wins, alert me"), serving the best-fitting excluded model
+  with a `sensitive_excluded_last_resort_serve` alert naming
+  provider/model. Policy recorded in docs/ROUTING-PRINCIPLES.md
+  rule 12.
 
 ## v0.15.1 (2026-12-13)
 

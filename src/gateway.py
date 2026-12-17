@@ -47,6 +47,23 @@ Free-first / paid-spillway waterfall (v0.5.5, owner ruling 2026-11-07):
   since 2026-11-15): cleared-provider sensitive serves are inside
   the wall and raise no sensitive_no_cleared_provider alert.
 
+Never-dead-end cascade (v0.15.2, owner ruling 2026-12-16): the
+  cascade never terminates in an eligibility hard-fail while any
+  model in the registry can serve the turn — free
+  exhausted/ineligible, then cheap, then premium regardless of
+  price (premium opens as last resort for hermes too, positioned
+  after PAID_ATTEMPTS_BEFORE_PREMIUM paid attempts inside the
+  depth cap), then a quality-floor-relaxed rung (best available
+  quality first), and finally — sensitive turns only — the
+  sensitivity-excluded rung: when the only fitting models are
+  ``spillway_sensitive_excluded``, the best-fitting excluded model
+  serves as absolute last resort and an alert names the
+  provider/model ("Serve it — getting the job done wins, alert
+  me", 2026-12-16). The wall steers every earlier rung; it yields
+  only when the alternative is a dead turn. Context fit, tools
+  support, provider keys, per-client model exclusions and the
+  emergency paid-lane veto still bind at every rung.
+
 SiliconFlow non-sensitive paid slot (v0.5.6, owner ruling 2026-11-07):
   SiliconFlow joins the paid pool at half of Z.ai direct's GLM-5.3
   price, but its data posture was graded UNCLEAR by the 2026-11-07
@@ -631,6 +648,22 @@ FAILOVER_STATUSES = {401, 403, 408, 413, 429, 500, 502, 503, 504}
 # servable turn into a 429 just because the free pools are congested.
 MAX_UPSTREAM_ATTEMPTS = 6
 SPILLWAY_RESERVED_ATTEMPTS = 2
+# v0.15.2 never-dead-end cascade (owner ruling 2026-12-16: "once
+# we're out of free models, we switch to cheap etc — and regardless
+# of price we make sure that we're using an appropriate model for
+# the right context to get job done"). Premium is the last in-policy
+# rung for EVERY client (hermes included): it sits in the spillway
+# list after this many paid attempts, instead of being stripped on
+# congestion as v0.10.5 had it. Cheap still goes first; premium
+# only serves when free and cheap cannot. Remaining paid entries
+# stay in the tail behind premium. The depth budget grants one
+# final-rung extension attempt so premium (or the sensitivity-
+# excluded rung) stays reachable when the cap would otherwise cut
+# the cascade one step short of it.
+PAID_ATTEMPTS_BEFORE_PREMIUM = 2
+PREMIUM_LAST_RESORT_REASON = "premium_last_resort"
+QUALITY_RELAXED_REASON = "quality_floor_relaxed_last_resort"
+SENSITIVE_EXCLUDED_LAST_RESORT_REASON = "sensitive_excluded_last_resort"
 DEPTH_CAP_REASON = "fallback_depth_cap"
 PREMIUM_NOT_REQUIRED_REASON = "premium_not_required_congestion"
 # Escalation reason recorded on every turn the paid spillway serves
@@ -1206,6 +1239,22 @@ def note_sensitive_paid_serve(app: FastAPI, record: RouteRecord,
     the governor's daily sensitive_posture_digest."""
     if record.data_class != "sensitive" or entry.lane not in ("paid", "premium"):
         return
+    if entry.spillway_sensitive_excluded:
+        # Absolute last resort (v0.15.2, owner ruling 2026-12-16:
+        # "Serve it — getting the job done wins, alert me"). The
+        # wall steered every earlier rung; this serve means zero
+        # models were eligible within policy for the turn.
+        app.state.store.add_alert(
+            "sensitive_excluded_last_resort_serve", client.id,
+            f"sensitive_excluded_last_resort:{client.id}:{entry.id}",
+            f"Client {client.id}: sensitive request SERVED by "
+            f"sensitivity-excluded model {entry.id} (provider "
+            f"{entry.provider}, ${cost:.4f}) as absolute last resort "
+            "— zero eligible models within policy (free, cleared "
+            "paid, cheap and premium rungs all came up empty). "
+            "Owner ruling 2026-12-16: getting the job done wins, "
+            "with this alert.")
+        return
     if entry.sensitive_cleared or \
             entry.provider in client.sensitive_cleared_providers:
         # Owner-cleared provider (deepinfra, cleared fleet-wide
@@ -1350,6 +1399,7 @@ def create_app(config: Optional[GatewayConfig] = None,
         premium_permitted: bool, paid_off_reason: str,
         premium_only: bool = False,
         spillway: bool = False,
+        sensitive_excluded_last_resort: bool = False,
     ) -> tuple[list[ModelEntry], list[dict[str, str]]]:
         skipped: list[dict[str, str]] = []
         candidates: list[ModelEntry] = []
@@ -1363,7 +1413,9 @@ def create_app(config: Optional[GatewayConfig] = None,
                 skip("client_model_excluded"); continue
             if not entry.enabled:
                 skip("disabled"); continue
-            if data_class == "sensitive" and entry.spillway_sensitive_excluded:
+            if data_class == "sensitive" and entry.spillway_sensitive_excluded \
+                    and not (sensitive_excluded_last_resort
+                             and entry.lane in ("paid", "premium")):
                 # Per-model sensitive exclusion (v0.5.6): the owner's
                 # spillway ruling relaxes the clearance wall for the
                 # paid pool in general, but a flagged provider's data
@@ -1372,7 +1424,12 @@ def create_app(config: Optional[GatewayConfig] = None,
                 # is not a candidate for a sensitive request in ANY
                 # pass, this one included. The check sits outside the
                 # `not spillway` wall below on purpose: the spillway
-                # must not relax it. Non-sensitive requests never see
+                # must not relax it. The ONE exception is the
+                # absolute-last-resort rung (v0.15.2, owner ruling
+                # 2026-12-16 "serve it — alert me"), which passes
+                # sensitive_excluded_last_resort=True only after every
+                # in-policy rung came up empty, and alerts on serve.
+                # Non-sensitive requests never see
                 # this branch; the entry keeps its cost-order place.
                 skip("sensitive_spillway_excluded"); continue
             if entry.public_data_only and data_class != "public":
@@ -1647,27 +1704,81 @@ def create_app(config: Optional[GatewayConfig] = None,
             floor = 4
         if exclude_ids:
             candidates = [c for c in candidates if c.id not in exclude_ids]
-        # v0.10.5 (Job B, owner go 2026-11-27 8:25 PM MT): never
-        # escalate to premium just because the free pools are
-        # congested. Premium stays in this pass only when the request
-        # itself requires it (premium_permitted: client allows premium
-        # AND level 5 or an explicit premium ask), or when NO paid entry
-        # can meet the quality floor at all — a capability requirement,
-        # not a congestion one. "Can meet" is judged on capability
-        # (enabled, key, tools, quality, context, sensitive exclusion,
-        # emergency veto), not on momentary rate limits or failures, so
-        # a busy-but-capable paid pool keeps premium out.
+        # v0.15.2 never-dead-end cascade (owner ruling 2026-12-16),
+        # superseding v0.10.5's premium-on-congestion strip: premium
+        # is the last in-policy rung for every client, hermes
+        # included. It is never stripped from this pass; when the
+        # request does not itself permit premium it is positioned
+        # after PAID_ATTEMPTS_BEFORE_PREMIUM paid attempts so cheap
+        # still goes first and premium stays reachable inside the
+        # depth cap. It serves only when free and cheap cannot.
         if not premium_permitted and any(
                 c.lane == "premium" for c in candidates):
-            if _paid_capable(task_class=task_class, floor=floor,
-                             est_tokens=est_tokens, has_tools=has_tools,
-                             data_class=data_class,
-                             paid_off_reason=paid_off_reason):
-                for c in candidates:
-                    if c.lane == "premium":
-                        skipped.append({"model": c.id,
-                                        "reason": PREMIUM_NOT_REQUIRED_REASON})
-                candidates = [c for c in candidates if c.lane != "premium"]
+            paid = [c for c in candidates if c.lane == "paid"]
+            premium = [c for c in candidates if c.lane == "premium"]
+            head = paid[:PAID_ATTEMPTS_BEFORE_PREMIUM]
+            tail = paid[PAID_ATTEMPTS_BEFORE_PREMIUM:]
+            candidates = head + premium + tail
+            for c in premium:
+                skipped.append({"model": c.id,
+                                "reason": PREMIUM_LAST_RESORT_REASON})
+        # Quality-floor final rung: still zero candidates means every
+        # in-policy paid/premium entry is below the quality floor
+        # (context/tools/wall already applied). Serving the best
+        # available quality beats a dead turn (owner ruling
+        # 2026-12-16: appropriate model, get the job done); ordering
+        # is best-quality-first because fit outranks price here.
+        if not candidates and floor > 1:
+            relaxed, relaxed_skipped = build_candidates(
+                client=client, level=level, task_class=task_class,
+                required_quality=1, est_tokens=est_tokens,
+                max_tokens=max_tokens, has_tools=has_tools,
+                data_class=data_class, premium_permitted=True,
+                paid_off_reason=paid_off_reason, spillway=True)
+            relaxed = [c for c in relaxed if c.id not in exclude_ids]
+            if relaxed:
+                relaxed.sort(key=lambda e: (
+                    -_selection_quality(e, task_class, has_tools),
+                    e.estimate_cost(est_tokens, max_tokens // 2),
+                    e.latency_p50_ms or 99_999))
+                candidates = relaxed
+                skipped = skipped + relaxed_skipped + [
+                    {"model": "-", "reason": QUALITY_RELAXED_REASON}]
+        # Sensitivity-excluded absolute last resort (sensitive turns
+        # only; owner ruling 2026-12-16: "Serve it — getting the job
+        # done wins, alert me"). Excluded entries ride at the very
+        # tail, behind free/cleared/cheap/premium and the quality
+        # rung, so the wall steers every earlier rung and yields
+        # only when the alternative is a dead turn. Serving one
+        # fires sensitive_excluded_last_resort_serve at serve time
+        # (note_sensitive_paid_serve) naming provider/model.
+        if data_class == "sensitive":
+            for rung_floor in (floor, 1) if floor > 1 else (1,):
+                ex_candidates, _ = build_candidates(
+                    client=client, level=level, task_class=task_class,
+                    required_quality=rung_floor, est_tokens=est_tokens,
+                    max_tokens=max_tokens, has_tools=has_tools,
+                    data_class=data_class, premium_permitted=True,
+                    paid_off_reason=paid_off_reason, spillway=True,
+                    sensitive_excluded_last_resort=True)
+                excluded = [c for c in ex_candidates
+                            if c.spillway_sensitive_excluded
+                            and c.id not in exclude_ids
+                            and c not in candidates]
+                if excluded:
+                    excluded.sort(key=lambda e: (
+                        -_selection_quality(e, task_class, has_tools),
+                        e.estimate_cost(est_tokens, max_tokens // 2),
+                        e.latency_p50_ms or 99_999))
+                    candidates = candidates + excluded
+                    skipped.append(
+                        {"model": "-",
+                         "reason": SENSITIVE_EXCLUDED_LAST_RESORT_REASON})
+                    for c in excluded:
+                        skipped.append(
+                            {"model": c.id,
+                             "reason": SENSITIVE_EXCLUDED_LAST_RESORT_REASON})
+                    break
         return candidates, skipped
 
     def build_stepup_candidates(
@@ -1717,27 +1828,6 @@ def create_app(config: Optional[GatewayConfig] = None,
                           and app.state.registry.get(s["model"]).lane == "paid")
                       or s["model"] == "-"]
         return paid, paid_skips
-
-    def _paid_capable(*, task_class: str, floor: int, est_tokens: int,
-                      has_tools: bool, data_class: str,
-                      paid_off_reason: str) -> bool:
-        if paid_off_reason:
-            return False
-        for e in app.state.registry.entries:
-            if e.lane != "paid" or not e.enabled:
-                continue
-            if data_class == "sensitive" and e.spillway_sensitive_excluded:
-                continue
-            if not app.state.provider_keys.get(e.provider):
-                continue
-            if has_tools and not e.supports_tools:
-                continue
-            if _selection_quality(e, task_class, has_tools) < floor:
-                continue
-            if est_tokens + MIN_OUTPUT_TOKENS > e.context_tokens:
-                continue
-            return True
-        return False
 
     # ------------------------------------------------------------------
     # explicit model pins (Cycle 1 aspect G; ruling J-1, 2026-11-12)
@@ -2976,6 +3066,7 @@ class _DepthBudget:
         self.cap = max(1, int(cap))
         self.calls = 0
         self.early_probe_done = False
+        self.final_rung_extended = False
 
     def exhausted(self) -> bool:
         return self.calls >= self.cap
@@ -3003,6 +3094,33 @@ def _note_depth_cap(record: RouteRecord, skipped: list[dict[str, str]],
     if sig not in record.signals:
         record.signals.append(sig)
         skipped.append({"model": "-", "reason": DEPTH_CAP_REASON})
+
+
+def _try_final_rung_extension(budget: "_DepthBudget",
+                              candidates: list[ModelEntry], idx: int,
+                              attempted: set[str], record: RouteRecord,
+                              skipped: list[dict[str, str]]) -> bool:
+    """Never-dead-end cascade (v0.15.2): the depth cap must not cut
+    the cascade one step short of its final rung. When the budget
+    is exhausted but an unattempted premium or sensitivity-excluded
+    candidate remains in the list, grant exactly one extension
+    attempt and move that candidate to the front of the remainder.
+    Ordinary candidates never earn the extension."""
+    if budget.final_rung_extended:
+        return False
+    for pos in range(idx, len(candidates)):
+        entry = candidates[pos]
+        if entry.id in attempted:
+            continue
+        if entry.lane == "premium" or entry.spillway_sensitive_excluded:
+            candidates.insert(idx, candidates.pop(pos))
+            budget.cap += 1
+            budget.final_rung_extended = True
+            record.signals.append(f"final_rung_budget_extension:{entry.id}")
+            skipped.append({"model": entry.id,
+                            "reason": "final_rung_budget_extension"})
+            return True
+    return False
 
 
 async def _json_response(*, app: FastAPI, body: dict[str, Any],
@@ -3091,7 +3209,8 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
     spread_ok = not getattr(record, "spread_pinned", False)
     idx = 0
     while True:
-        if budget.exhausted():
+        if budget.exhausted() and not _try_final_rung_extension(
+                budget, candidates, idx, attempted, record, skipped):
             _note_depth_cap(record, skipped, budget)
             break
         early = (idx < len(candidates) and spillway_builder is not None
@@ -3479,7 +3598,8 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
             return escalated or spillway_reason is not None or su
         while True:
             _release_held()
-            if budget.exhausted():
+            if budget.exhausted() and not _try_final_rung_extension(
+                    budget, candidates, idx, attempted, record, skipped):
                 _note_depth_cap(record, skipped, budget)
                 break
             early = (idx < len(candidates) and spillway_builder is not None

@@ -150,11 +150,14 @@ def test_explicit_pin_still_never_spills(tmp_path):
 # honest zero-eligible error; genuine rate limits keep 429
 # ----------------------------------------------------------------------
 def test_zero_eligible_error_is_honest_not_rate_limited(tmp_path):
-    # Every model below the L4 quality floor, premium included:
-    # nothing is eligible, nothing is rate-limited, nothing is
+    # Truly nothing in the registry can serve (every entry disabled;
+    # below-floor models now serve via the quality final rung, see
+    # cascade tests below): nothing is rate-limited, nothing is
     # attempted. The error must name the eligibility condition.
-    reg = _registry_below_l4(tmp_path, premium_quality=3)
-    app, calls = _build_app(tmp_path, registry_path=reg)
+    data = json.loads((SRC / "registry.json").read_text())
+    all_ids = tuple(m["id"] for m in data["models"])
+    app, calls = _build_app(
+        tmp_path, registry_path=registry_variant(tmp_path, disable=all_ids))
     with TestClient(app) as client:
         r = client.post("/v1/chat/completions",
                         json=chat_body(SENSITIVE_TEXT),
@@ -259,3 +262,131 @@ def test_cleared_deepinfra_does_not_unclear_other_providers(tmp_path):
     assert not r.headers["X-Sovereign-Model"].startswith("deepinfra/")
     alerts = _alerts(app, "sensitive_no_cleared_provider")
     assert len(alerts) == 1
+
+
+# ----------------------------------------------------------------------
+# never-dead-end cascade (owner ruling 2026-12-16)
+# ----------------------------------------------------------------------
+def test_cheap_ineligible_premium_serves_hermes(tmp_path):
+    # Free and cheap all below the L4 floor; premium meets it.
+    # Premium opens as last resort for hermes (premium_not_allowed
+    # in normal selection) rather than dead-ending the turn.
+    reg = _registry_below_l4(tmp_path, premium_quality=5)
+    app, calls = _build_app(tmp_path, registry_path=reg)
+    with TestClient(app) as client:
+        r = client.post("/v1/chat/completions",
+                        json=chat_body(SENSITIVE_TEXT, model=UNKNOWN_MODEL),
+                        headers={**auth("hermes"), **L4})
+    assert r.status_code == 200
+    assert r.headers["X-Sovereign-Lane"] == "premium"
+    rec = _last_record(app)
+    assert rec.escalation_reasons == [SPILLWAY]
+
+
+def test_quality_floor_relaxed_final_rung_serves_best_available(tmp_path):
+    # Every model below the L4 floor, premium included: the cascade
+    # serves the best available quality instead of hard-failing.
+    reg = _registry_below_l4(tmp_path, premium_quality=3)
+    app, calls = _build_app(tmp_path, registry_path=reg)
+    with TestClient(app) as client:
+        r = client.post("/v1/chat/completions",
+                        json=chat_body(SENSITIVE_TEXT, model=UNKNOWN_MODEL),
+                        headers={**auth("hermes"), **L4})
+    assert r.status_code == 200
+    assert len(calls) == 1
+    rec = _last_record(app)
+    assert rec.escalation_reasons == [SPILLWAY]
+    assert {"model": "-", "reason": "quality_floor_relaxed_last_resort"} \
+        in rec.skipped
+
+
+def test_congestion_cascade_reaches_premium_after_cheap_fails(tmp_path):
+    # Free and cheap all fail upstream; premium succeeds. Premium is
+    # attempted only after cheaper rungs, inside the depth cap.
+    def handler(model, body, n):
+        entry = next((e for e in app.state.registry.entries
+                      if e.model == model), None)
+        if entry is not None and entry.lane == "premium":
+            return _ok_handler(model, body, n)
+        return httpx.Response(429, json={"error": {"message": "congested"}})
+
+    clients_file = tmp_path / "clients.json"
+    clients_file.write_text(json.dumps({
+        "admin_key_sha256": _sha(RAW_KEYS["admin"]),
+        "clients": [{"id": "hermes", "key_sha256": _sha(RAW_KEYS["hermes"]),
+                     "lanes": ["private-free", "paid", "public-only-free"],
+                     "premium_allowed": False, "daily_target_usd": 1.0,
+                     "sensitive_cleared_providers": ["deepinfra"]}],
+    }))
+    calls: list[dict] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append(body)
+        return handler(body["model"], body, len(calls))
+
+    cfg = GatewayConfig(
+        state_dir=tmp_path / "state", clients_path=clients_file,
+        registry_path=SRC / "registry.json",
+        provider_keys={"groq": "fake", "openrouter": "fake",
+                       "deepinfra": "fake", "ollama": "fake",
+                       "openai": "fake", "deepseek": "fake", "zai": "fake"})
+    app = create_app(cfg, upstream_transport=httpx.MockTransport(transport_handler))
+    with TestClient(app) as client:
+        r = client.post("/v1/chat/completions",
+                        json=chat_body("restart the nginx container and "
+                                       "report the service status"),
+                        headers={**auth("hermes"), **L4})
+    assert r.status_code == 200, r.text
+    assert r.headers["X-Sovereign-Lane"] == "premium"
+    lanes = []
+    for c in calls:
+        entry = next((e for e in app.state.registry.entries
+                      if e.model == c["model"]), None)
+        lanes.append(entry.lane if entry else "?")
+    assert lanes[-1] == "premium"
+    assert "paid" in lanes[:-1]  # cheap attempted before premium
+    assert len(calls) <= 7  # depth cap + one final-rung extension
+
+
+def test_sensitive_excluded_only_fit_serves_with_alert(tmp_path):
+    # Absolute last resort (owner ruling 2026-12-16: "Serve it —
+    # getting the job done wins, alert me"): the only enabled model
+    # is sensitivity-excluded. It serves, and the alert names it.
+    data = json.loads((SRC / "registry.json").read_text())
+    keep = "openrouter/deepseek-v4-flash"
+    disable = tuple(m["id"] for m in data["models"] if m["id"] != keep)
+    app, calls = _build_app(
+        tmp_path, registry_path=registry_variant(tmp_path, disable=disable))
+    with TestClient(app) as client:
+        r = client.post("/v1/chat/completions",
+                        json=chat_body(SENSITIVE_TEXT, model=UNKNOWN_MODEL),
+                        headers={**auth("hermes"), **L4})
+    assert r.status_code == 200
+    assert r.headers["X-Sovereign-Model"] == keep
+    rec = _last_record(app)
+    assert {"model": keep, "reason": "sensitive_excluded_last_resort"} \
+        in rec.skipped
+    alerts = _alerts(app, "sensitive_excluded_last_resort_serve")
+    assert len(alerts) == 1
+    assert keep in alerts[0]["message"]
+    assert "openrouter" in alerts[0]["message"]
+    assert "zero eligible" in alerts[0]["message"]
+    # The F-15 uncleared alert does not double-fire for this serve.
+    assert _alerts(app, "sensitive_no_cleared_provider") == []
+
+
+def test_sensitive_in_policy_fit_never_touches_excluded(tmp_path):
+    # Any in-policy fit at all: excluded models are never attempted
+    # and no last-resort alert fires. (Triage signature: free
+    # TPM-walled, spillway serves uncleared deepinfra.)
+    app, calls = _build_app(
+        tmp_path, registry_path=registry_variant(tmp_path, groq_tpm=8000))
+    with TestClient(app) as client:
+        r = client.post("/v1/chat/completions",
+                        json=chat_body(BIG_SENSITIVE_TEXT, model=UNKNOWN_MODEL),
+                        headers={**auth("hermes"), **L4})
+    assert r.status_code == 200
+    assert r.headers["X-Sovereign-Model"] == "deepinfra/gpt-oss-120b"
+    assert len(calls) == 1
+    assert _alerts(app, "sensitive_excluded_last_resort_serve") == []

@@ -69,7 +69,9 @@ def test_large_tool_heavy_request_is_served(client):
     # The invariant that survives: a too-large prompt is served by a
     # model whose window fits it, never attempted-and-failed on a
     # small-window model.
-    assert r.headers["X-Sovereign-Model"] == "groq/gpt-oss-120b"
+    # v0.15.3 premise: ~35k tool turn binds tool-context floor;
+    # gpt-oss-120b long-context 3 floored out, cheapest passer serves.
+    assert r.headers["X-Sovereign-Model"] == "deepinfra/deepseek-v4-flash-0731"
 
 
 def test_failover_then_recovery(client):

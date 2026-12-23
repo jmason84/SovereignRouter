@@ -154,7 +154,11 @@ FAILURE_CLASSES = ("account_dead", "congested", "transient",
                    # attempt row by the gateway (there is no status
                    # to classify, so classify_failure never returns
                    # it; see classify_slow).
-                   "upstream_slow")
+                   "upstream_slow",
+                   # v0.15.3: tool-bearing serve cut at the output
+                   # cap (finish_reason=length) without a truncated
+                   # tool call — repetition loops and empty cap-outs.
+                   "length_finish")
 SCOPES = ("model", "pool", "account", "request")
 
 
@@ -244,6 +248,13 @@ def classify_truncated_tool_call(entry: ModelEntry) -> ClassifiedFailure:
     output was cut by the budget mid-call; nothing about the pool or
     the account is implicated."""
     return ClassifiedFailure("truncated_tool_call", "model", entry.id)
+
+
+def classify_length_finish(entry: ModelEntry) -> ClassifiedFailure:
+    """The v0.15.3 length_finish class: a tool-bearing completion cut
+    at the output cap. Model scope; feeds demotion telemetry like
+    truncated_tool_call."""
+    return ClassifiedFailure("length_finish", "model", entry.id)
 
 
 def classify_hang(entry: ModelEntry) -> ClassifiedFailure:

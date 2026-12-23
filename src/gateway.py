@@ -136,7 +136,8 @@ import operator_policy
 from clients import ALIASES, ClientPolicy, ClientStore, extract_bearer_key, load_clients
 from governor import EmergencyConfig, Governor
 from pools import (DemotionTracker, classify_failure, classify_hang,
-                   classify_slow, classify_truncated_tool_call, pool_for)
+                   classify_length_finish, classify_slow,
+                   classify_truncated_tool_call, pool_for)
 from quota import AttemptEvent, QuotaStore, UsageEvent
 from registry import FREE_LANES, ModelEntry, Registry, load_registry
 import tiering
@@ -149,7 +150,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.15.2"
+VERSION = "0.15.3"
 log = logging.getLogger("sovereign.gateway")
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
@@ -610,6 +611,33 @@ def _held_out_reason(entry: ModelEntry, task_class: str,
     if _selection_quality(entry, task_class, True) < TOOL_FREE_FLOOR:
         return "free_quality_floor"
     return None
+
+
+# v0.15.3 (owner order 2026-12-22): tool-bearing large-context floor.
+# Evidence Dec 20-22: every 8192-token cap-out serve had >60k input
+# tokens; the Dec 22 loop ran 135k input on deepinfra/gemma-4-26b-a4b-it
+# (long-context quality 4, code 3, no measured tooling) because the
+# turn classified long-context, not code. Hermes input p50 was ~70k.
+# Threshold 32,768 sits below every observed cap-out and below the
+# Hermes median tool context, above n8n shapes (p90 ~1.9k, whose
+# length_no_content class is small-output-budget, handled by retry/
+# escalation). Floor 4 on the MINIMUM of task/code/long-context (and
+# measured tooling when present): a model must be competent at the
+# work, not only at holding the context. Binds in every lane; relaxes
+# only at the cascade's documented last-resort rungs (quality-relaxed
+# and sensitivity-excluded-at-floor-1), never dead-ends.
+TOOL_CONTEXT_FLOOR_TOKENS = 32768
+TOOL_CONTEXT_QUALITY_FLOOR = 4
+TOOL_CONTEXT_FLOOR_REASON = "tool_context_quality_floor"
+
+
+def _tool_context_quality(entry: ModelEntry, task_class: str) -> int:
+    values = [entry.quality_for(task_class), entry.quality_for("code"),
+              entry.quality_for("long-context")]
+    measured = entry.tooling_quality()
+    if measured is not None:
+        values.append(measured)
+    return min(values)
 
 
 def _scope_burn_key(failure: Any) -> Optional[tuple]:
@@ -1400,6 +1428,7 @@ def create_app(config: Optional[GatewayConfig] = None,
         premium_only: bool = False,
         spillway: bool = False,
         sensitive_excluded_last_resort: bool = False,
+        relax_tool_context_floor: bool = False,
     ) -> tuple[list[ModelEntry], list[dict[str, str]]]:
         skipped: list[dict[str, str]] = []
         candidates: list[ModelEntry] = []
@@ -1482,6 +1511,11 @@ def create_app(config: Optional[GatewayConfig] = None,
             if _selection_quality(entry, task_class, has_tools) \
                     < required_quality:
                 skip("quality_below_required"); continue
+            if has_tools and not relax_tool_context_floor \
+                    and est_tokens >= TOOL_CONTEXT_FLOOR_TOKENS \
+                    and _tool_context_quality(entry, task_class) \
+                    < max(TOOL_CONTEXT_QUALITY_FLOOR, required_quality):
+                skip(TOOL_CONTEXT_FLOOR_REASON); continue
             # Fit = the *input* fits; max_tokens is clamped to the
             # model's remaining room at call time, so only a minimal
             # output reserve (64 tokens) is required here.
@@ -1734,7 +1768,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                 required_quality=1, est_tokens=est_tokens,
                 max_tokens=max_tokens, has_tools=has_tools,
                 data_class=data_class, premium_permitted=True,
-                paid_off_reason=paid_off_reason, spillway=True)
+                paid_off_reason=paid_off_reason, spillway=True,
+                relax_tool_context_floor=True)
             relaxed = [c for c in relaxed if c.id not in exclude_ids]
             if relaxed:
                 relaxed.sort(key=lambda e: (
@@ -1760,7 +1795,8 @@ def create_app(config: Optional[GatewayConfig] = None,
                     max_tokens=max_tokens, has_tools=has_tools,
                     data_class=data_class, premium_permitted=True,
                     paid_off_reason=paid_off_reason, spillway=True,
-                    sensitive_excluded_last_resort=True)
+                    sensitive_excluded_last_resort=True,
+                    relax_tool_context_floor=(rung_floor == 1))
                 excluded = [c for c in ex_candidates
                             if c.spillway_sensitive_excluded
                             and c.id not in exclude_ids
@@ -2942,6 +2978,7 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                     headers: Any = None, transport: bool = False,
                     units: float = 0.0,
                     truncated_tool_call: bool = False,
+                    length_finish: bool = False,
                     usage: Any = None,
                     hang: bool = False,
                     hang_elapsed_ms: Optional[float] = None,
@@ -2986,6 +3023,12 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
             failure = classify_failure(
                 entry=entry, status=status, body_text=body_text[:2000],
                 headers=headers, transport=transport)
+        elif length_finish:
+            # v0.15.3: tool-bearing serve cut at the output cap
+            # (finish_reason=length, no truncated tool call — e.g. a
+            # repetition loop). Model-scope demotion telemetry, same
+            # shape as truncated_tool_call (Nov 27 policy).
+            failure = classify_length_finish(entry)
         elif truncated_tool_call:
             # v0.8.2: the response WAS received (outcome stays
             # "served"), but finish_reason=length cut it mid-tool-call
@@ -3459,9 +3502,20 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
         _record_attempt(app, record, client, entry,
                         outcome="served", units=in_tok + out_tok,
                         truncated_tool_call=truncated_tc,
+                        length_finish=bool(tools) and not truncated_tc
+                        and _choice0.get("finish_reason") == "length",
                         usage=data.get("usage") or data.get("usageMetadata"))
         note_sensitive_paid_serve(app, record, client, entry, cost)
-        app.state.sticky.set(conv_key, entry.id, level)
+        record.finish_reason = _choice0.get("finish_reason")
+        if record.finish_reason == "length":
+            # v0.15.3: cap-out breaks stickiness — next call re-selects
+            # instead of holding a looping model for the session.
+            app.state.sticky.invalidate(conv_key)
+            if not (_msg0.get("content") or _msg0.get("tool_calls")):
+                app.state.sticky.avoid(conv_key, entry.id)
+            record.signals.append(f"sticky_broken_length_finish:{entry.id}")
+        else:
+            app.state.sticky.set(conv_key, entry.id, level)
         app.state.governor.evaluate_alerts(
             app.state.clients.clients,
             {e.provider: e.spend_alert_usd for e in app.state.registry.entries
@@ -3866,6 +3920,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                     raise TimeoutError(
                                         "slow_response_cutoff")
                         sse_line = f"data: {payload_str}\n\n"
+                        # v0.15.3: feed every chunk so finish_reason is
+                        # captured on the text path too, not only tool.
+                        assembler.feed(chunk)
                         if decided is None and is_tool:
                             decided = "tool"
                         elif decided is None and is_text:
@@ -3876,7 +3933,6 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                             if pre_content:
                                 buffered.extend(pre_content)
                                 pre_content = []
-                            assembler.feed(chunk)
                             buffered.append(sse_line)
                             continue
                         # text path: commit at first content chunk
@@ -3975,7 +4031,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                          _escalated_for(entry),
                                          truncated_tool_call=truncated_tc,
                                          cached_tokens=cached,
-                                         usage=usage_data)
+                                         usage=usage_data,
+                                         finish_reason=assembler.finish_reason,
+                                         has_tools=True)
                         finalized = True
                         return
                     # text path finished (already committed live)
@@ -3996,7 +4054,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                      level, task_class, in_tok, out_tok, cost,
                                      _escalated_for(entry),
                                      cached_tokens=cached,
-                                     usage=usage_data)
+                                     usage=usage_data,
+                                     finish_reason=assembler.finish_reason,
+                                     has_tools=bool(tools))
                     finalized = True
                     return
                 finally:
@@ -4120,7 +4180,9 @@ def _finalize_stream(app: FastAPI, record: RouteRecord, entry: ModelEntry,
                      escalated: bool,
                      truncated_tool_call: bool = False,
                      cached_tokens: int = 0,
-                     usage: Any = None) -> None:
+                     usage: Any = None,
+                     finish_reason: Optional[str] = None,
+                     has_tools: bool = False) -> None:
     record.model = entry.id
     record.lane = entry.lane
     record.escalated = escalated
@@ -4138,9 +4200,16 @@ def _finalize_stream(app: FastAPI, record: RouteRecord, entry: ModelEntry,
     _record_attempt(app, record, client, entry,
                     outcome="served", units=in_tok + out_tok,
                     truncated_tool_call=truncated_tool_call,
+                    length_finish=has_tools and not truncated_tool_call
+                    and finish_reason == "length",
                     usage=usage)
     note_sensitive_paid_serve(app, record, client, entry, cost)
-    app.state.sticky.set(conv_key, entry.id, level)
+    record.finish_reason = finish_reason
+    if finish_reason == "length":
+        app.state.sticky.invalidate(conv_key)
+        record.signals.append(f"sticky_broken_length_finish:{entry.id}")
+    else:
+        app.state.sticky.set(conv_key, entry.id, level)
     app.state.telemetry.write(record)
 
 

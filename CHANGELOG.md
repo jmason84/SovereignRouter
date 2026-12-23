@@ -9,6 +9,19 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## Unreleased
 
+### v0.15.3 — tool-context floor, length-finish stickiness break, finish_reason ledger (owner order 2026-12-22)
+
+- Tool-bearing turns at >=32,768 estimated input tokens require
+  min(task, code, long-context, measured tooling) quality >=4 in
+  every lane (`tool_context_quality_floor` skip); relaxes only at
+  the never-dead-end last-resort rungs. Evidence: Dec 20-22 every
+  8192-token cap-out had >60k input; Dec 22 gemma-4-26b loop.
+- `finish_reason=length` serves break stickiness (empty cap-outs
+  avoided for the conversation) and record a model-scope
+  `length_finish` demotion class for tool-bearing turns.
+- Routes ledger records `finish_reason` on every serve, streaming
+  and non-streaming (text path now feeds the assembler).
+
 OpenRouter enablement pass (owner order 2026-12-16; live-registry
 change, no gateway version bump — production remains v0.15.2):
 

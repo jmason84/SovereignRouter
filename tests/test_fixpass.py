@@ -230,13 +230,14 @@ def _registry_enabled(tmp_path: Path, model_id: str) -> Path:
     return p
 
 
-def test_non_reasoning_length_failure_escalates_without_retry(tmp_path):
-    # A model WITHOUT the reasoning flag: a length failure must go
-    # straight to escalation (no same-model retry). Uses north-mini's
-    # routing shape (forced first candidate via a large prompt — Groq
-    # TPM window skips Groq) but with the flag stripped by fixture,
-    # because production north-mini IS flagged since 2026-11-04 (see
-    # test_north_mini_length_failure_retries_same_model below).
+def test_non_reasoning_length_failure_retries_same_model(tmp_path):
+    # v0.15.4 (owner order 2026-12-22): retry-all — a model WITHOUT
+    # the reasoning flag now ALSO gets the same-model doubled-budget
+    # retry; empty-at-length is reasoning burn whatever the flag
+    # says (Dec 18-22: 66/127 n8n length rows were flag-missing and
+    # never retried). Uses north-mini's routing shape with the flag
+    # stripped by fixture; the handler always returns empty-at-length
+    # for it, so original + exactly one retry, then escalation.
     def handler(model, body, n):
         if model == "cohere/north-mini-code:free":
             return httpx.Response(200, json=_completion(model, "",
@@ -247,12 +248,17 @@ def test_non_reasoning_length_failure_escalates_without_retry(tmp_path):
     app, calls = build_recording_app(tmp_path, handler, registry_path=reg)
     big = "word " * 15000
     with TestClient(app) as client:
-        r = client.post("/v1/chat/completions", json=chat_body(big),
+        # pinned (v0.15.4 premise fix): auto-selection no longer picks
+        # north-mini for this shape, which made the old <=1 assertion
+        # vacuous (0 calls); the pin measures the retry mechanic.
+        r = client.post("/v1/chat/completions",
+                        json=chat_body(big,
+                                       model="openrouter/north-mini-code-free"),
                         headers=auth("hermes"))
     assert r.status_code == 200
     north_calls = [c for c in calls
                    if c["model"] == "cohere/north-mini-code:free"]
-    assert len(north_calls) <= 1  # never retried on the same model
+    assert len(north_calls) == 2  # original + exactly one retry (v0.15.4)
 
 
 def test_north_mini_length_failure_retries_same_model(tmp_path):

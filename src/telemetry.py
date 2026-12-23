@@ -77,6 +77,11 @@ class RouteRecord:
     # (stop|length|tool_calls|...), None when no serve / unknown.
     # A length cap-out no longer masquerades as a clean stop.
     finish_reason: Optional[str] = None
+    # v0.15.4: client-requested output budget (max_tokens /
+    # max_completion_tokens as sent), None when the client omitted
+    # it. Without it a length_no_content row cannot be told apart
+    # from a model defect vs a too-small budget.
+    requested_max_tokens: Optional[int] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), separators=(",", ":"), sort_keys=True)

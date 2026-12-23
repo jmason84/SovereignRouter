@@ -9,6 +9,18 @@ reports its version at `GET /health` (`version` field) and in the
 
 ## Unreleased
 
+### v0.15.4 — retry-all on length_no_content, attempt class, requested_max_tokens (owner order 2026-12-22)
+
+- Same-model doubled-budget retry on empty-at-length no longer
+  requires the registry `reasoning` flag. Evidence: Dec 18-22 n8n
+  ledger 127 length_no_content rows, 66 flag-missing (top offender
+  openrouter/nemotron-3.5-lightning-free, 55) — those never retried
+  and escalated straight to paid.
+- Failed attempt records model-scope `length_no_content` demotion
+  class (non-streaming retry/escalation/final-serve and streaming
+  tool/text paths); previously it observed as a success.
+- Routes ledger records `requested_max_tokens` (None when omitted).
+
 ### v0.15.3 — tool-context floor, length-finish stickiness break, finish_reason ledger (owner order 2026-12-22)
 
 - Tool-bearing turns at >=32,768 estimated input tokens require

@@ -136,7 +136,8 @@ import operator_policy
 from clients import ALIASES, ClientPolicy, ClientStore, extract_bearer_key, load_clients
 from governor import EmergencyConfig, Governor
 from pools import (DemotionTracker, classify_failure, classify_hang,
-                   classify_length_finish, classify_slow,
+                   classify_length_finish, classify_length_no_content,
+                   classify_slow,
                    classify_truncated_tool_call, pool_for)
 from quota import AttemptEvent, QuotaStore, UsageEvent
 from registry import FREE_LANES, ModelEntry, Registry, load_registry
@@ -150,7 +151,7 @@ from toolstats import ToolErrorTracker
 from validation import (ToolCallAssembler, validate_response,
                         validate_streamed_text_outcome)
 
-VERSION = "0.15.3"
+VERSION = "0.15.4"
 log = logging.getLogger("sovereign.gateway")
 
 # Fields forwarded upstream (spec: "allowlisted fields"). Anything else
@@ -2766,6 +2767,10 @@ def create_app(config: Optional[GatewayConfig] = None,
             latency_classify_ms=round(classify_ms, 2),
             latency_queue_ms=round(queue_ms, 2),
             tool_error_next_turn=has_tool_error,
+            requested_max_tokens=(
+                int(body["max_tokens"]) if body.get("max_tokens")
+                else int(body["max_completion_tokens"])
+                if body.get("max_completion_tokens") else None),
         )
         if pii and not cfg.pii_detectors:
             record.signals.append("pii_log_only:" + ",".join(pii))
@@ -2979,6 +2984,7 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
                     units: float = 0.0,
                     truncated_tool_call: bool = False,
                     length_finish: bool = False,
+                    length_no_content: bool = False,
                     usage: Any = None,
                     hang: bool = False,
                     hang_elapsed_ms: Optional[float] = None,
@@ -3023,6 +3029,13 @@ def _record_attempt(app: FastAPI, record: RouteRecord, client: ClientPolicy,
             failure = classify_failure(
                 entry=entry, status=status, body_text=body_text[:2000],
                 headers=headers, transport=transport)
+        elif length_no_content:
+            # v0.15.4: empty-at-length — hidden-reasoning budget
+            # burn. Model-scope demotion telemetry, not tool-gated
+            # (the n8n small-budget class is plain chat). Before
+            # this the failed attempt observed as a success and
+            # repeat offenders were never rested.
+            failure = classify_length_no_content(entry)
         elif length_finish:
             # v0.15.3: tool-bearing serve cut at the output cap
             # (finish_reason=length, no truncated tool call — e.g. a
@@ -3408,9 +3421,9 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
 
         failures = validate_response(data, tools=tools or None, json_mode=json_mode)
         if failures and not escalated:
-            if "length_no_content" in failures and entry.reasoning \
+            if "length_no_content" in failures \
                     and idx not in retried_same:
-                # Reasoning models can spend the entire output budget on
+                # Models can spend the entire output budget on
                 # hidden reasoning and return finish_reason=length with
                 # no visible content (burn-in 2026-11-03: this was the
                 # dominant plain-traffic failure on groq/gpt-oss-120b and
@@ -3418,7 +3431,12 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                 # of the SAME model with a doubled budget clears most of
                 # these and is cheaper than escalating; it is not counted
                 # as an escalation. A second length failure falls through
-                # to the normal escalation below.
+                # to the normal escalation below. v0.15.4: the retry no
+                # longer requires the registry `reasoning` flag —
+                # empty-at-length IS reasoning burn whatever the flag
+                # says, and flag gaps on Dec 16-enabled entries (top
+                # offender openrouter/nemotron-3.5-lightning-free, 55
+                # of 127 n8n rows Dec 18-22) meant no retry at all.
                 retried_same.add(idx)
                 current = payload.get("max_completion_tokens") \
                     or payload.get("max_tokens") or DEFAULT_MAX_TOKENS
@@ -3430,6 +3448,7 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                 _record_attempt(app, record, client, entry,
                                 outcome="served", units=_r_in + _r_out,
                                 truncated_tool_call=truncated_tc,
+                                length_no_content=True,
                                 usage=data.get("usage")
                                 or data.get("usageMetadata"))
                 continue
@@ -3462,6 +3481,8 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
                 _record_attempt(app, record, client, entry,
                                 outcome="served", units=_r_in + _r_out,
                                 truncated_tool_call=truncated_tc,
+                                length_no_content=(
+                                    "length_no_content" in failures),
                                 usage=data.get("usage")
                                 or data.get("usageMetadata"))
                 idx = esc_idx
@@ -3502,6 +3523,8 @@ async def _json_response(*, app: FastAPI, body: dict[str, Any],
         _record_attempt(app, record, client, entry,
                         outcome="served", units=in_tok + out_tok,
                         truncated_tool_call=truncated_tc,
+                        length_no_content=(
+                            "length_no_content" in failures),
                         length_finish=bool(tools) and not truncated_tc
                         and _choice0.get("finish_reason") == "length",
                         usage=data.get("usage") or data.get("usageMetadata"))
@@ -4015,6 +4038,8 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                 outcome="served",
                                 units=_r_in + _r_out,
                                 truncated_tool_call=truncated_tc,
+                                length_no_content=(
+                                    "length_no_content" in failures),
                                 usage=usage_data)
                             continue
                         for sse_line in buffered:
@@ -4033,7 +4058,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                          cached_tokens=cached,
                                          usage=usage_data,
                                          finish_reason=assembler.finish_reason,
-                                         has_tools=True)
+                                         has_tools=True,
+                                         length_no_content=(
+                                             "length_no_content" in failures))
                         finalized = True
                         return
                     # text path finished (already committed live)
@@ -4056,7 +4083,9 @@ async def _stream_response(*, app: FastAPI, cfg: GatewayConfig,
                                      cached_tokens=cached,
                                      usage=usage_data,
                                      finish_reason=assembler.finish_reason,
-                                     has_tools=bool(tools))
+                                     has_tools=bool(tools),
+                                     length_no_content=(
+                                         "length_no_content" in log_failures))
                     finalized = True
                     return
                 finally:
@@ -4182,7 +4211,8 @@ def _finalize_stream(app: FastAPI, record: RouteRecord, entry: ModelEntry,
                      cached_tokens: int = 0,
                      usage: Any = None,
                      finish_reason: Optional[str] = None,
-                     has_tools: bool = False) -> None:
+                     has_tools: bool = False,
+                     length_no_content: bool = False) -> None:
     record.model = entry.id
     record.lane = entry.lane
     record.escalated = escalated
@@ -4200,6 +4230,7 @@ def _finalize_stream(app: FastAPI, record: RouteRecord, entry: ModelEntry,
     _record_attempt(app, record, client, entry,
                     outcome="served", units=in_tok + out_tok,
                     truncated_tool_call=truncated_tool_call,
+                    length_no_content=length_no_content,
                     length_finish=has_tools and not truncated_tool_call
                     and finish_reason == "length",
                     usage=usage)

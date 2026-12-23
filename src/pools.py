@@ -158,7 +158,16 @@ FAILURE_CLASSES = ("account_dead", "congested", "transient",
                    # v0.15.3: tool-bearing serve cut at the output
                    # cap (finish_reason=length) without a truncated
                    # tool call — repetition loops and empty cap-outs.
-                   "length_finish")
+                   "length_finish",
+                   # v0.15.4: empty-at-length (finish_reason=length,
+                   # no visible content) — hidden-reasoning budget
+                   # burn on small-budget calls. Recorded on the
+                   # attempt row by the gateway (the response was
+                   # received, so classify_failure never returns it;
+                   # see classify_length_no_content). Before v0.15.4
+                   # this attempt logged as a clean serve, so the
+                   # demotion tracker never rested repeat offenders.
+                   "length_no_content")
 SCOPES = ("model", "pool", "account", "request")
 
 
@@ -255,6 +264,14 @@ def classify_length_finish(entry: ModelEntry) -> ClassifiedFailure:
     at the output cap. Model scope; feeds demotion telemetry like
     truncated_tool_call."""
     return ClassifiedFailure("length_finish", "model", entry.id)
+
+
+def classify_length_no_content(entry: ModelEntry) -> ClassifiedFailure:
+    """The v0.15.4 length_no_content class: finish_reason=length with
+    no visible content — the model spent its whole output budget on
+    hidden reasoning (small-budget gate/score shapes). Model scope;
+    feeds demotion telemetry like length_finish, not tool-gated."""
+    return ClassifiedFailure("length_no_content", "model", entry.id)
 
 
 def classify_hang(entry: ModelEntry) -> ClassifiedFailure:

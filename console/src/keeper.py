@@ -452,6 +452,7 @@ def add_model(c, keys, report, grader, today):
                       'batteries; provider data terms not reviewed.')
     stamp(entry, result, today)
     validate_entry(entry)
+    probe_pipeline.probe_new_entry(entry, today)
 
     def append(models):
         if not any((m['provider'], m['model']) == (entry['provider'], entry['model']) for m in models):

@@ -69,6 +69,36 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+# v0.16.0 Phase 1 (Leaf 01): canonical capability values. Reserved but not
+# yet exercised: tts, stt, video_gen.
+CANONICAL_CAPABILITIES = ("chat", "tool_calling", "embeddings")
+RESERVED_CAPABILITIES = ("tts", "stt", "video_gen")
+
+# Top-level model_sets (v0.16.0 Phase 1). Each set selects entries by a
+# documented policy; the capabilities field is declarative metadata for the
+# set as a whole.
+DEFAULT_MODEL_SETS: dict[str, dict[str, Any]] = {
+    "sovereign/cheap": {
+        "selection_policy": "free_first",
+        "capabilities": ["chat", "embeddings"],
+    },
+    "sovereign/strong": {
+        "selection_policy": "quality_first",
+        "capabilities": ["chat", "tool_calling"],
+    },
+    "sovereign/premium": {
+        "selection_policy": "premium_only",
+        "capabilities": ["chat", "tool_calling"],
+    },
+}
+
+# New-style automatic probe block keys (v0.16.0 Phase 1). A probe dict in an
+# entry may be either the legacy descriptive block (kind/prompt/cadence/max_tokens)
+# or the new measured block; an entry with NO probe at all is unprobed.
+PROBE_SCHEMA_KEYS = (
+    "tool_call_ok", "json_ok", "reasoning_leak", "ttft_ms", "tps", "probed_at",
+)
+
 LANES = ("private-free", "public-only-free", "paid", "premium")
 FREE_LANES = ("private-free", "public-only-free")
 TASK_CLASSES = ("chat", "infra", "code", "reasoning", "long-context",
@@ -112,7 +142,6 @@ class ModelEntry:
     latency_p50_ms: Optional[int] = None
     spend_alert_usd: Optional[float] = None
     extra_body: dict[str, Any] = field(default_factory=dict)
-    probe: dict[str, Any] = field(default_factory=dict)
     verified_until: Optional[str] = None     # ISO date "YYYY-MM-DD"
     limits: dict[str, Any] = field(default_factory=dict)
     base_url: Optional[str] = None
@@ -149,6 +178,13 @@ class ModelEntry:
     # is a registry invariant violation (aspect B battery): scores are
     # derived by the battery's rubric, never hand-entered.
     tooling_source: Optional[str] = None
+    # v0.16.0 Phase 1 (Leaf 01): declarative capability metadata. `capabilities`
+    # defaults to chat-only; `modality` defaults to "chat". `probe` holds the
+    # measured probe block {tool_call_ok, json_ok, reasoning_leak, ttft_ms, tps,
+    # probed_at}; absent value == unprobed (call `probe_is_unprobed`).
+    capabilities: list[str] = field(default_factory=lambda: ["chat"])
+    modality: str = "chat"
+    probe: dict[str, Any] = field(default_factory=dict)
 
     # -- derived helpers -------------------------------------------------
     @property
@@ -206,6 +242,19 @@ class ModelEntry:
 @dataclass
 class Registry:
     entries: list[ModelEntry]
+    # v0.16.0 Phase 1 (Leaf 01): top-level model sets. Defaults to the three
+    # builtin sets with their documented policies/capabilities.
+    model_sets: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_MODEL_SETS.items()}
+    )
+
+    def get_model_sets(self) -> dict[str, dict[str, Any]]:
+        """Return the model sets as {name: {selection_policy, capabilities}}.
+
+        The returned mapping is a shallow copy, so callers may read but not
+        mutate the registry's sets; looking up an unknown name raises KeyError.
+        """
+        return {k: dict(v) for k, v in self.model_sets.items()}
 
     def get(self, entry_id: str) -> Optional[ModelEntry]:
         """Resolve an entry by registry id or by upstream model string.
@@ -232,6 +281,21 @@ class Registry:
 _ENTRY_REQUIRED = ("id", "provider", "model", "lane", "quality", "context_tokens")
 
 
+def probe_is_unprobed(probe: Any) -> bool:
+    """True when a probe block carries no measured result.
+
+    A probe block may be absent (None / {}) or a legacy descriptive block
+    (kind/prompt/cadence/max_tokens). It is "probed" only when it carries the
+    v0.16.0 measured fields (any of tool_call_ok / json_ok / reasoning_leak /
+    ttft_ms / tps / probed_at).
+    """
+    if not probe:
+        return True
+    if not isinstance(probe, dict):
+        return True
+    return not any(k in probe for k in PROBE_SCHEMA_KEYS)
+
+
 def validate_entry(raw: dict[str, Any]) -> ModelEntry:
     missing = [k for k in _ENTRY_REQUIRED if k not in raw]
     if missing:
@@ -246,14 +310,39 @@ def validate_entry(raw: dict[str, Any]) -> ModelEntry:
             raise ValueError(f"entry {raw['id']!r}: unknown task class {cls!r}")
         if not (1 <= int(score) <= 5):
             raise ValueError(f"entry {raw['id']!r}: quality[{cls}]={score} outside 1..5")
+    # v0.16.0 Phase 1 (Leaf 01): capability validation + backward-compat
+    # defaults. Entries missing `capabilities`/`modality` load with defaults
+    # (chat-only, "chat"); an unknown capability value is a load-time error.
+    capabilities = raw.get("capabilities", ["chat"])
+    if not isinstance(capabilities, list):
+        raise ValueError(
+            f"entry {raw.get('id')!r}: capabilities must be a list, got "
+            f"{type(capabilities).__name__}"
+        )
+    for cap in capabilities:
+        if cap not in CANONICAL_CAPABILITIES:
+            raise ValueError(
+                f"entry {raw.get('id')!r}: unknown capability {cap!r} "
+                f"(canonical: {CANONICAL_CAPABILITIES})"
+            )
     known = set(ModelEntry.__dataclass_fields__)
     kwargs = {k: v for k, v in raw.items() if k in known}
+    # v0.16.0 Phase 1 (Leaf 01): the `probe` field exposes only the measured
+    # probe block. Legacy descriptive blocks (kind/prompt/cadence/max_tokens)
+    # in the seed carry no measured result, so they load as the value {} —
+    # i.e. unprobed — rather than as a new-style measured probe.
+    if "probe" in kwargs and probe_is_unprobed(kwargs["probe"]):
+        # Legacy descriptive probe (kind/prompt/cadence/max_tokens) or absent —
+        # expose as {} = unprobed, not as a measured block.
+        kwargs["probe"] = {}
     return ModelEntry(**kwargs)
 
 
 def load_registry(path: str | Path) -> Registry:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    raw_entries = data["models"] if isinstance(data, dict) else data
+    if not isinstance(data, dict):
+        raise ValueError("registry file must be a JSON object with 'models'")
+    raw_entries = data["models"]
     entries = [validate_entry(r) for r in raw_entries]
     ids = [e.id for e in entries]
     if len(ids) != len(set(ids)):
@@ -266,4 +355,43 @@ def load_registry(path: str | Path) -> Registry:
             "entries for one upstream route make resolution and "
             "accounting ambiguous"
         )
-    return Registry(entries=entries)
+    # Top-level model_sets (v0.16.0 Phase 1). Absent in the file -> the three
+    # builtin sets. Present -> every named set must be one of the builtins and
+    # carry valid capabilities; an unknown set name is a load-time error.
+    raw_sets = data.get("model_sets", DEFAULT_MODEL_SETS)
+    if not isinstance(raw_sets, dict):
+        raise ValueError("model_sets must be a JSON object mapping name -> spec")
+    model_sets: dict[str, dict[str, Any]] = {}
+    for name, spec in raw_sets.items():
+        if name not in DEFAULT_MODEL_SETS:
+            raise ValueError(
+                f"unknown model set {name!r} (known: "
+                f"{sorted(DEFAULT_MODEL_SETS)})"
+            )
+        if not isinstance(spec, dict):
+            raise ValueError(f"model set {name!r}: spec must be an object")
+        caps = spec.get("capabilities", [])
+        if not isinstance(caps, list):
+            raise ValueError(f"model set {name!r}: capabilities must be a list")
+        for cap in caps:
+            if cap not in CANONICAL_CAPABILITIES:
+                raise ValueError(
+                    f"model set {name!r}: unknown capability {cap!r} "
+                    f"(canonical: {CANONICAL_CAPABILITIES})"
+                )
+        # Keep only the two documented fields; fall back to builtin defaults
+        # for any absent field.
+        model_sets[name] = {
+            "selection_policy": spec.get(
+                "selection_policy",
+                DEFAULT_MODEL_SETS[name]["selection_policy"],
+            ),
+            "capabilities": caps
+            or DEFAULT_MODEL_SETS[name]["capabilities"],
+        }
+    if set(model_sets) != set(DEFAULT_MODEL_SETS):
+        raise ValueError(
+            "model_sets must define exactly the builtin sets "
+            f"({sorted(DEFAULT_MODEL_SETS)}); got {sorted(model_sets)}"
+        )
+    return Registry(entries=entries, model_sets=model_sets)

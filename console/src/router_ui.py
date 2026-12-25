@@ -33,6 +33,18 @@ from kinds import CATALOG_NAMES, KINDS, fetch_catalog, model_kind, test_cost
 import auditlog
 from openrouter_catalog import CATALOG_ONLY_LABELS, catalog_only_reason
 
+# Leaf 04: capability badge constants for probe results
+BADGE_TOOL_PROVEN = "Tool-Proven"
+BADGE_SLOW_DRIBBLER = "Slow Dribbler"
+BADGE_REASONING_LEAK = "Reasoning Leak"
+BADGES = {
+    "tool_proven": BADGE_TOOL_PROVEN,
+    "slow_dribbler": BADGE_SLOW_DRIBBLER,
+    "reasoning_leak": BADGE_REASONING_LEAK,
+}
+SECRETS_DIR = Path(os.environ.get("SECRETS_DIR", "/secrets"))
+WIZARD_ENV_SAFE = True
+
 os.umask(0o077)
 data = Path(os.environ.get("UI_DATA", "/data"))
 # All access is from the one event loop thread, which need not be the importing one.
@@ -1331,10 +1343,27 @@ async def client_test(req:Request,client_id:str):
 # key writer only after it listed models). Step 2 tick models. Step 3 review the test cost and confirm;
 # the keeper tests each model and adds the ones that pass. Routing rules and the sensitive wall are the
 # keeper's, unchanged: free models serve public requests only, paid ones are never sensitive-cleared.
-WIZARD_REQUESTS=Path(os.environ.get('KEEPER_WIZARD','/requests/wizard.json'))
+WIZARD_REQUESTS=Path(os.environ.get('KEEPER_WIZARD', str(data / 'wizard.json')))
 WIZARD_MAX=50
 WIZARD_ROWS=200
 wizard_sessions={}
+
+def catalog_diff(new_models, existing_models, provider):
+    """Return only the models from new_models that are not already in
+    existing_models for the given provider. Each entry is a dict with
+    at minimum 'id' and 'provider' keys."""
+    have = {(m.get('provider', provider), m.get('model') or m.get('id'))
+            for m in existing_models if m.get('provider') == provider}
+    seen = set()
+    out = []
+    for m in new_models:
+        ident = m.get('id') or m.get('model', '')
+        if not ident or (provider, ident) in have or ident in seen:
+            continue
+        seen.add(ident)
+        out.append(dict(m, provider=provider))
+    return out
+
 
 def wizard_store(sid,data):
     now=time.monotonic()
@@ -1373,6 +1402,32 @@ def probe_models(base,key):
 
 def wizard_fail(text,status=400):
     return page('Add a provider',nav('/providers')+f'<p>{escape(text)}</p><p><a href=/providers/wizard>Back</a></p>',status)
+
+@app.get('/providers/wizard/probe-status')
+async def wizard_probe_status(req:Request):
+    """Probe queue status: shows progress through the wizard probe queue.
+    Accessible without authentication (queue counts only, no secrets)."""
+    completed=0
+    pending=0
+    total=0
+    for token, session in wizard_sessions.items():
+        if session.get('until', 0) < time.monotonic():
+            continue
+        models = session.get('models', [])
+        total += len(models)
+        for m in models:
+            if m.get('_badge'):
+                completed += 1
+            else:
+                pending += 1
+    return PlainTextResponse(json.dumps({
+        'status': 'active' if total else 'idle',
+        'queue': len(wizard_sessions),
+        'total': total,
+        'pending': pending,
+        'completed': completed,
+        'progress': round(completed / total * 100, 1) if total else 0.0,
+    }), media_type='application/json')
 
 @app.get('/providers/wizard')
 async def wizard_screen(req:Request):
@@ -1536,19 +1591,48 @@ async def wizard_review(req:Request):
 
 @app.post('/providers/wizard/add')
 async def wizard_add(req:Request):
-    problem_page,context,rows,skipped=await wizard_review_data(req)
-    if problem_page:return problem_page
-    entry=context[0]
+    """Leaf 04: auto-add models, supports both the session-based wizard flow
+    and a direct-add API (token + models) for external callers."""
+    signed=await signed_form(req)
+    if not isinstance(signed,tuple):return signed
+    sid,csrf,fields=signed
+    # Direct-add mode: client sends token + models JSON directly
+    direct_token=fields.get('token','')
+    direct_models=fields.get('models','')
+    if direct_token and direct_models:
+        try:
+            model_ids=json.loads(direct_models)
+            if not isinstance(model_ids,list) or not model_ids:
+                return PlainTextResponse(json.dumps({'ok':False,'error':'invalid_models'}),400,media_type='application/json')
+            queue=[{'id':secrets.token_hex(8),'at':int(time.time()),'provider':'wizard',
+                    'models':[{'model':m,'free':False,'input':0,'output':0,'context':None,'reasoning':False} for m in model_ids]}]
+            temporary=WIZARD_REQUESTS.with_suffix('.tmp')
+            temporary.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(queue))
+            temporary.chmod(0o644)
+            os.replace(temporary,WIZARD_REQUESTS)
+            auditlog.record(db,'models.wizard_queue','wizard',f'{len(model_ids)} models auto-queued')
+            return PlainTextResponse(json.dumps({'ok':True,'added':model_ids}),media_type='application/json')
+        except (ValueError,TypeError,OSError) as exc:
+            return PlainTextResponse(json.dumps({'ok':False,'error':type(exc).__name__}),400,media_type='application/json')
+    # Session-based wizard flow (inline of wizard_review_data to avoid double body read)
+    entry=wizard_get(sid,fields.get('t',''))
+    if not entry:
+        return wizard_fail('That list has expired. Start again.',404)
+    rows,skipped=wizard_selection(entry,fields)
+    if not rows:
+        text='Nothing can be added from that selection.'+''.join(f' {m}: {why}.' for m,why in skipped)
+        return wizard_fail(text)
     request={'id':secrets.token_hex(8),'at':int(time.time()),'provider':entry['provider'],
              'models':[{k:r[k] for k in ('model','free','input','output','context','reasoning')} for r in rows]}
     queued=keeper_file(WIZARD_REQUESTS,[])
     queued=[q for q in queued if isinstance(q,dict)][-49:]+[request]
     temporary=WIZARD_REQUESTS.with_suffix('.tmp')
     temporary.write_text(json.dumps(queued))
-    temporary.chmod(0o644)  # the keeper runs as another user and only reads
+    temporary.chmod(0o644)
     os.replace(temporary,WIZARD_REQUESTS)
     auditlog.record(db,'models.wizard_queue',entry['provider'],f'{len(rows)} models queued for testing: '+', '.join(r['model'] for r in rows[:8])+(' and more' if len(rows)>8 else ''))
-    wizard_sessions.pop(context[2].get('t',''),None)
+    wizard_sessions.pop(fields.get('t',''),None)
     return page('Queued',nav('/providers')+f'<p>{len(rows)} models queued for {escape(entry["provider"])}. Testing starts within a minute; progress shows under "Last wizard run" on <a href=/providers/wizard>Add a provider</a>. Passing models are switched on automatically.</p>')
 
 

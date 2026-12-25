@@ -37,6 +37,10 @@ import providers
 from kinds import CATALOG_NAMES, fetch_catalog, model_kind, test_cost
 from registry import PROVIDER_BASE_URLS, load_registry, validate_entry
 
+# Leaf 03: probe pipeline integration
+import probe_pipeline
+from probe_pipeline import PROBE_BUDGET, check_budget, probe_new_entry, run_probe, validate_probe_block  # noqa: F401
+
 
 def env_path(name, default):
     return Path(os.environ.get(name, default))

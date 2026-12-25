@@ -1221,6 +1221,227 @@ def _attempt_usage_extras(
     return cost, reasoning
 
 
+# ----------------------------------------------------------------------
+# Model-set resolution + intra-set failover (v0.16.0, Leaf 02)
+# ----------------------------------------------------------------------
+# Built-in sovereign model sets. Selection policy:
+#   free_first  – free lanes first, then paid by cost
+#   quality_first – quality descending, then cost
+#   premium_only  – premium lane only, cost ascending
+_SOVEREIGN_SETS: dict[str, str] = {
+    "sovereign/cheap": "free_first",
+    "sovereign/strong": "quality_first",
+    "sovereign/premium": "premium_only",
+}
+
+# Alias-to-set mapping: existing model aliases map onto built-in sets
+# so they keep working unchanged alongside sovereign/* model strings.
+ALIAS_TO_SET: dict[str, str] = {
+    "auto": "sovereign/strong",
+    "cheap": "sovereign/cheap",
+    "strong": "sovereign/strong",
+    "premium": "sovereign/premium",
+    "code": "sovereign/strong",
+    "long": "sovereign/cheap",
+}
+
+
+def _set_members(set_name: str,
+                 registry: "Registry") -> list["ModelEntry"]:
+    """Registry entries belonging to a given sovereign set.
+    Raises KeyError for unknown set names."""
+    policy = _SOVEREIGN_SETS.get(set_name)
+    if policy is None:
+        raise KeyError(f"Unknown sovereign set: {set_name!r}")
+    if set_name == "sovereign/premium":
+        return [e for e in registry.entries if e.lane == "premium"]
+    # cheap and strong: all non-premium lanes
+    return [e for e in registry.entries if e.lane != "premium"]
+
+
+def _default_registry() -> "Registry":
+    """Load registry from the bundled json file (standalone use)."""
+    from registry import load_registry
+    p = Path(__file__).with_name("registry.json")
+    return load_registry(p)
+
+
+def _capable(entry: "ModelEntry", capability: str) -> bool:
+    """True when an entry can serve the requested capability.
+    Since Leaf 01 (capabilities list) is not yet merged, we proxy
+    via quality_for: an entry with quality_for(capability) >= 1
+    is considered capable. Unknown/absent capabilities return True
+    (default-permissive until Leaf 01 adds explicit lists)."""
+    # If entry had a .capabilities list (Leaf 01), check membership.
+    # Fallback: quality is a proxy.
+    if hasattr(entry, "capabilities") and entry.capabilities:
+        return capability in entry.capabilities
+    return entry.quality_for(capability) >= 1
+
+
+def _set_order_key(entry: "ModelEntry", policy: str,
+                   capability: str, has_tools: bool,
+                   est_tokens: int, max_tokens: int) -> tuple:
+    """Sort key for a member within its set."""
+    cost = entry.estimate_cost(est_tokens, max_tokens // 2)
+    quality = -entry.quality_for(capability)
+    if has_tools:
+        measured = entry.tooling_quality()
+        if measured is not None:
+            quality = -min(measured, entry.quality_for(capability))
+    latency = entry.latency_p50_ms or 99_999
+    if policy == "free_first":
+        # free lanes before paid, then cost
+        free_rank = 0 if entry.lane in FREE_LANES else 1
+        # Within each tier: quality desc, then cost, then latency
+        return (free_rank, quality, cost, latency)
+    if policy == "quality_first":
+        return (quality, cost, latency)
+    # premium_only: cost ascending
+    return (cost, quality, latency)
+
+
+def _apply_set_filters(
+    members: list["ModelEntry"],
+    client_policy: "ClientPolicy | None",
+    capability: str,
+    data_class: str,
+) -> list["ModelEntry"]:
+    """Apply client lanes, premium gate, and sensitive clearance
+    to a list of set members. Does NOT reorder — only filters."""
+    out: list["ModelEntry"] = []
+    for e in members:
+        if not _capable(e, capability):
+            continue
+        if client_policy is not None:
+            if not client_policy.lane_allowed(e.lane):
+                continue
+            if e.lane == "premium" and not client_policy.premium_allowed:
+                continue
+            if not client_policy.model_allowed(e.id):
+                continue
+        # Sensitive clearance (owner ruling: sets never relax policy)
+        if data_class == "sensitive":
+            if e.spillway_sensitive_excluded:
+                continue
+            if e.lane == "public-only-free":
+                continue
+            if client_policy is not None:
+                cleared = e.sensitive_cleared or \
+                    e.provider in client_policy.sensitive_cleared_providers
+                if not cleared and e.lane != "private-free":
+                    continue
+        out.append(e)
+    return out
+
+
+def resolve_model_set(
+    set_name: str,
+    capability: str = "chat",
+    *,
+    client_policy: "ClientPolicy | None" = None,
+    data_class: str = "internal",
+    registry: "Registry | None" = None,
+    est_tokens: int = 256,
+    max_tokens: int = 2048,
+    has_tools: bool = False,
+) -> list["ModelEntry"]:
+    """Resolve a sovereign/* model string to an ordered candidate list.
+
+    Filters by:
+      - capability (default ``chat``; override with X-Sovereign-Capability)
+      - client lane permissions
+      - premium gate (premium lane requires premium_allowed)
+      - sensitive clearance (sets never relax the sensitive wall)
+
+    Returns entries ordered by the set's selection policy.
+    Unknown set name raises KeyError.
+    """
+    if registry is None:
+        reg = _default_registry()
+    else:
+        reg = registry
+    policy = _SOVEREIGN_SETS.get(set_name)
+    if policy is None:
+        raise KeyError(f"Unknown sovereign set: {set_name!r}")
+    members = _set_members(set_name, reg)
+    filtered = _apply_set_filters(members, client_policy, capability, data_class)
+    # Rule-12 never-dead-end cascade binds inside set: the set's
+    # own filters already applied; no relaxed pass is made here
+    # (unlike the spillway which re-runs with relaxed walls).
+    filtered.sort(key=lambda e: _set_order_key(e, policy, capability,
+                                                has_tools, est_tokens,
+                                                max_tokens))
+    return filtered
+
+
+def set_failover(
+    failure_type: str,
+    current_id: str,
+    candidates: list["ModelEntry"],
+    *,
+    capability: str = "chat",
+    client_policy: "ClientPolicy | None" = None,
+    skipped: list[dict[str, str]] | None = None,
+) -> "ModelEntry | None":
+    """Intra-set failover: advance within candidates on
+    upstream_hang/upstream_slow/429.
+
+    Records ``set_failover:<from>-><to>`` on the skipped list.
+    Returns the next candidate, or None when the set is exhausted
+    (the caller then escalates cross-set).
+    """
+    if failure_type not in ("upstream_hang", "upstream_slow", "429"):
+        return None
+    # Find the current entry
+    current_pos = -1
+    for i, c in enumerate(candidates):
+        if c.id == current_id:
+            current_pos = i
+            break
+    if current_pos < 0:
+        return None
+    # Advance to the next candidate
+    for pos in range(current_pos + 1, len(candidates)):
+        nxt = candidates[pos]
+        if skipped is not None:
+            skipped.append({
+                "model": current_id,
+                "reason": f"set_failover:{current_id}->{nxt.id}",
+            })
+        return nxt
+    return None  # set exhausted
+
+
+def shadow_resolve(
+    model_string: str,
+    capability: str = "chat",
+    *,
+    registry: "Registry | None" = None,
+    client_policy: "ClientPolicy | None" = None,
+    data_class: str = "internal",
+    has_tools: bool = False,
+) -> list["ModelEntry"]:
+    """Resolve a model string for /v1/shadow.
+
+    Mirrors ``resolve_model_set`` exactly for sovereign/* strings,
+    including intra-set ordering. For non-sovereign strings this
+    just returns the registry lookup."""
+    if registry is None:
+        reg = _default_registry()
+    else:
+        reg = registry
+    if model_string.startswith("sovereign/"):
+        return resolve_model_set(model_string, capability=capability,
+                                 client_policy=client_policy,
+                                 data_class=data_class, registry=reg,
+                                 has_tools=has_tools)
+    entry = reg.get(model_string)
+    if entry:
+        return [entry]
+    return []
+
+
 # ======================================================================
 # app factory (tests build isolated apps through this)
 # ======================================================================

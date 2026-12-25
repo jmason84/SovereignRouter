@@ -92,15 +92,16 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
 origin = "https://router.launchcollective.org"
 cookie = "__Host-router"
 CONSOLE_ACCOUNT = "jordan"
-def page(title, content, status=200):
+def page(title, content, status=200, refresh=None):
+    reload=f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ''
     bar=strip=''
     if content.startswith('<nav'):
         bar,content=content.split('</nav>',1)
         bar+='</nav>'
         strip=status_strip()
-    return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>
+    return HTMLResponse(f"""<!doctype html><html lang=en><meta charset=utf-8>{reload}
 <meta name=viewport content="width=device-width,initial-scale=1"><title>{title} | Sovereign Router</title>
-<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.status{{display:flex;flex-wrap:wrap;gap:.3rem 1.4rem;padding:.4rem max(2vw,1rem);border-bottom:1px solid var(--line);background:#101b21;font-size:.85rem;color:var(--soft)}}.status b{{color:var(--text);font-weight:600}}.dot{{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:#888}}.dot.ok{{background:#6fdc9f}}.dot.bad{{background:#ff7a7a}}.dot.warn{{background:#ffd886}}.locked{{border:1px solid var(--line);border-left:4px solid var(--mint);border-radius:.5rem;padding:.8rem 1.2rem;background:var(--panel)}}.locked li{{margin:.3rem 0}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.alert{{border:1px solid #ff7a7a;border-left:4px solid #ff7a7a;border-radius:.5rem;padding:.8rem 1.2rem;margin:0 0 1rem;background:#2a1a1d}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}nav input.mt,nav .burger{{display:none}}nav .groups{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}@media(max-width:60rem){{header{{position:static}}.brand small{{font-size:.8rem}}nav{{display:block;width:100%}}nav .burger{{display:inline-block;padding:.45rem .9rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);cursor:pointer}}nav input.mt{{display:block;position:absolute;opacity:0;width:1px;height:1px}}.mt:focus-visible+.burger{{outline:3px solid #ffd886;outline-offset:3px}}nav .groups{{display:none;flex-direction:column;align-items:stretch;margin-top:.5rem;gap:.6rem}}.mt:checked~.groups{{display:flex}}nav .g{{flex-wrap:wrap}}nav a{{padding:.6rem .8rem}}}}</style>
+<style>:root{{color-scheme:dark;--bg:#0d151a;--panel:#18252c;--line:#35464e;--mint:#a1e3c9;--text:#eff5f3;--soft:#b4c6ca}}*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 Inter,system-ui,sans-serif}}header{{border-bottom:1px solid var(--line);padding:.6rem max(2vw,1rem);display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.5rem;position:sticky;top:0;background:var(--bg);z-index:5}}.brand{{font-weight:700;letter-spacing:.02em;white-space:nowrap}}.brand small{{margin-left:.8rem;color:var(--soft);font-weight:400}}main{{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.5rem)}}h1{{font-size:clamp(1.5rem,3vw,2.1rem);letter-spacing:-.03em;line-height:1.2;margin:0 0 1.2rem}}h2{{margin-top:2rem;letter-spacing:-.025em}}nav{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}nav .g{{display:flex;align-items:center;gap:.15rem}}nav .g>span{{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);opacity:.75;margin-right:.35rem}}nav a{{padding:.35rem .6rem;text-decoration:none;border-radius:.45rem;color:var(--soft);white-space:nowrap}}nav a:hover,nav a[aria-current]{{background:#2c4148;color:white}}a{{color:var(--mint);text-underline-offset:.2em}}a:focus-visible,input:focus-visible,button:focus-visible,select:focus-visible{{outline:3px solid #ffd886;outline-offset:3px}}.metrics,.actions{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}}.metrics>div,.actions a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1.2rem}}.metrics dt,.actions span,small{{color:var(--soft)}}.metrics dd{{font-size:clamp(1.6rem,3vw,2.4rem);font-weight:650;letter-spacing:-.04em;margin:.35rem 0 0;font-variant-numeric:tabular-nums}}.actions a{{display:grid;text-decoration:none}}.actions a:hover{{border-color:var(--mint)}}.actions span{{font-size:.9rem}}.scroll{{overflow:auto;border:1px solid var(--line);border-radius:.65rem}}table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}th,td{{text-align:left;padding:.65rem .9rem;border-bottom:1px solid var(--line)}}th{{background:var(--panel);color:var(--soft)}}label{{display:block}}input,button,select{{max-width:100%;font:inherit;border:1px solid var(--line);border-radius:.4rem;padding:.5rem .75rem;background:var(--panel);color:var(--text)}}input{{display:block;margin:.25rem 0 .8rem}}input[type=checkbox]{{display:inline}}button{{cursor:pointer;background:var(--mint);color:#11231e;font-weight:650}}form{{margin:1rem 0}}form[action="/login"]{{max-width:25rem;padding:1.5rem;border:1px solid var(--line);border-radius:.75rem;background:var(--panel)}}form[action="/login"] input{{width:100%}}thead th{{position:sticky;top:0}}.scroll{{max-height:75vh}}.status{{display:flex;flex-wrap:wrap;gap:.3rem 1.4rem;padding:.4rem max(2vw,1rem);border-bottom:1px solid var(--line);background:#101b21;font-size:.85rem;color:var(--soft)}}.status b{{color:var(--text);font-weight:600}}.dot{{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.4rem;background:#888}}.dot.ok{{background:#6fdc9f}}.dot.bad{{background:#ff7a7a}}.dot.warn{{background:#ffd886}}.locked{{border:1px solid var(--line);border-left:4px solid var(--mint);border-radius:.5rem;padding:.8rem 1.2rem;background:var(--panel)}}.locked li{{margin:.3rem 0}}.pager{{display:flex;gap:1rem;align-items:center;margin:.8rem 0}}.cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin:1rem 0}}.cards>div,.cards>a{{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:1rem 1.2rem;text-decoration:none;color:var(--text)}}.cards>a:hover{{border-color:var(--mint)}}.cards b{{display:block;font-size:1.5rem;letter-spacing:-.03em}}.cards span{{color:var(--soft);font-size:.9rem}}.empty{{color:var(--soft);padding:1rem}}.alert{{border:1px solid #ff7a7a;border-left:4px solid #ff7a7a;border-radius:.5rem;padding:.8rem 1.2rem;margin:0 0 1rem;background:#2a1a1d}}.filters{{display:flex;flex-wrap:wrap;gap:.8rem 1rem;align-items:end}}.filters label{{display:grid;gap:.25rem}}.filters input{{margin:0}}.login{{display:grid;place-items:center;min-height:60vh}}.login h1{{text-align:center}}.login form{{width:100%}}nav input.mt,nav .burger{{display:none}}nav .groups{{display:flex;flex-wrap:wrap;gap:.2rem 1.2rem;align-items:center}}@media(max-width:60rem){{header{{position:static}}.brand small{{font-size:.8rem}}nav{{display:block;width:100%}}nav .burger{{display:inline-block;padding:.45rem .9rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);cursor:pointer}}nav input.mt{{display:block;position:absolute;opacity:0;width:1px;height:1px}}.mt:focus-visible+.burger{{outline:3px solid #ffd886;outline-offset:3px}}nav .groups{{display:none;flex-direction:column;align-items:stretch;margin-top:.5rem;gap:.6rem}}.mt:checked~.groups{{display:flex}}nav .g{{flex-wrap:wrap}}nav a{{padding:.6rem .8rem}}}}.badge{{display:inline-block;margin-left:.4rem;padding:0 .5rem;border:1px solid var(--line);border-radius:1rem;font-size:.75rem;white-space:nowrap}}.badge.ok{{border-color:#6fdc9f;color:#6fdc9f}}.badge.warn{{border-color:#ffd886;color:#ffd886}}.badge.bad{{border-color:#ff7a7a;color:#ff7a7a}}.bar{{height:.6rem;border:1px solid var(--line);border-radius:.4rem;background:var(--panel);overflow:hidden}}.bar i{{display:block;height:100%;background:var(--mint)}}</style>
 <header><div class=brand>Sovereign Router<small>Launch Collective</small></div>{bar}</header>{strip}<main><h1>{title}</h1>{content}</main></html>""",status)
 
 HEALTH={'at':0,'data':None}
@@ -401,9 +402,19 @@ def nav(current=None):
 def escape(value):
     return html.escape(str(value),quote=True)
 
+class Markup(str):
+    """HTML built by this module from escaped values; table() inserts it as it is."""
+
+def badges(m):
+    """Capability badges for a route, from its measured probe block."""
+    probe=m.get('probe')
+    if not isinstance(probe,dict):return ''
+    marks=(('tool_call_ok','tool_proven','ok'),('slow_dribbler','slow_dribbler','warn'),('reasoning_leak','reasoning_leak','bad'))
+    return ''.join(f'<span class="badge {tone}">{BADGES[name]}</span>' for field,name,tone in marks if probe.get(field) is True)
+
 def table(headers,rows,empty='Nothing to show yet. It will appear here once there is something to list.'):
     if not rows:return f'<p class=empty>{escape(empty)}</p>'
-    return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
+    return '<div class=scroll><table><thead><tr>'+''.join(f'<th>{escape(x)}</th>' for x in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join(f'<td>{x if isinstance(x,Markup) else escape(x)}</td>' for x in row)+'</tr>' for row in rows)+'</tbody></table></div>'
 
 PER_PAGE=50
 def paged(rows,p,params):
@@ -601,7 +612,7 @@ async def models(req:Request,q:str='',provider:str='',p:int=1):
     entries=inventory('registry')
     options='<option value="">All providers</option>'+''.join(f'<option {"selected" if k==provider else ""}>{escape(k)}</option>' for k in sorted({m['provider'] for m in entries}))
     controls=f'<form class=filters><label>Search models<input name=q value="{escape(q)}"></label><label>Provider <select name=provider>{options}</select></label><button>Filter</button></form>'
-    rows=[(m['id'],m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
+    rows=[(Markup(escape(m['id'])+badges(m)),m['provider'],m.get('lane',''), 'Enabled' if m.get('enabled',True) else 'Disabled',m.get('context_tokens','—'),m.get('input_usd_per_million','—'),m.get('output_usd_per_million','—'),m.get('price_confidence','—'),m.get('verified_until','—')) for m in entries if (not provider or provider==m['provider']) and q.casefold() in m['id'].casefold()]
     total=len(rows)
     rows,pager=paged(rows,p,{'q':q,'provider':provider})
     return page('Models',nav('/models')+controls+f'<p>{total} matching routes · <a href="/catalog?provider=openrouter">OpenRouter catalog</a></p>'+pager+table(['Model','Provider','Lane','Status','Context','Input $/1M','Output $/1M','Price confidence','Verified until'],rows)+pager)
@@ -1506,18 +1517,42 @@ def wizard_listing(entry,q='',free_only=False):
         rows.append((i,m,model_kind(m['id'],m['capabilities'],{}),m['id'] in have,free))
     return rows
 
+PROBE_REFRESH_SECONDS=5
+
+async def probe_progress(req):
+    """(panel html, whether anything is pending), from the probe-status response."""
+    status=json.loads((await wizard_probe_status(req)).body)
+    if not status['total']:return '<p id=probe-progress><small>No probes running.</small></p>',False
+    percent=status['progress']
+    panel=(f'<section id=probe-progress><h2>Probe progress</h2><p>Total models queued: <b>{status["total"]}</b> · '
+           f'Pending: <b>{status["pending"]}</b> · Completed: <b>{status["completed"]}</b> · <b>{percent}%</b></p>'
+           f'<div class=bar role=progressbar aria-label="Probe progress" aria-valuemin=0 aria-valuemax=100 aria-valuenow="{percent}"><i style="width:{percent}%"></i></div>'
+           '<p><small>Counts cover the models in open wizard lists. For the keeper\'s test results, see '
+           '<a href=/providers/wizard>Last wizard run</a>.</small></p></section>')
+    return panel,status['pending']>0
+
 @app.get('/providers/wizard/models')
-async def wizard_models(req:Request,t:str='',q:str='',free:str=''):
+async def wizard_models(req:Request,t:str='',q:str='',free:str='',watch:str=''):
     row=private(req)
     if not row:return signin()
     entry=wizard_get(session(req)[0],t)
     if not entry:return wizard_fail('That list has expired. Start again.',404)
+    progress,pending=await probe_progress(req)
+    here='/providers/wizard/models?'+urllib.parse.urlencode({'t':t,'q':q,'free':free})
+    if watch=='1':
+        # A reload discards unsent ticks, so the refreshing view has no tick form.
+        back=f'<p><a href="{escape(here)}">Stop refreshing and tick models</a></p>'
+        return page('Choose models',nav('/providers')+f'<p>{escape(entry["provider"])}</p>'+progress+back,
+                    refresh=PROBE_REFRESH_SECONDS if pending else None)
+    if pending:
+        progress+=f'<p><a href="{escape(here+"&watch=1")}">Watch live (refreshes every {PROBE_REFRESH_SECONDS} s)</a>. Ticks you have not sent are cleared.</p>'
+    added={m.get('model'):m for m in inventory('registry') if m['provider']==entry['provider']}
     rows=wizard_listing(entry,q.strip()[:80],free=='1')
     body=''
     for i,m,kind,configured,is_free in rows[:WIZARD_ROWS]:
         box='Already added' if configured else f'<input type=checkbox name=s{i} value=1 aria-label="Add {escape(m["id"])}">' if kind=='chat' else escape(kind)
         price='Free' if is_free else f'{money(m["input"])} / {money(m["output"])}' if m['input'] is not None and m['output'] is not None else 'Not listed'
-        body+=(f'<tr><td>{box}</td><td>{escape(m["id"])}</td><td>{price}</td><td>{escape(m["context"] or "—")}</td>'
+        body+=(f'<tr><td>{box}</td><td>{escape(m["id"])}{badges(added.get(m["id"],{}))}</td><td>{price}</td><td>{escape(m["context"] or "—")}</td>'
                f'<td>{money(test_cost(m["input"],m["output"])) if kind=="chat" and not configured and m["input"] is not None and m["output"] is not None else "—"}</td></tr>')
     shown=f'Showing {min(len(rows),WIZARD_ROWS)} of {len(rows)} matching ({len(entry["models"])} listed). ' + ('Search to narrow the list. ' if len(rows)>WIZARD_ROWS else '')
     search=f"""<form><input type=hidden name=t value="{escape(t)}"><label>Search models<input name=q value="{escape(q)}"></label>
@@ -1532,7 +1567,7 @@ async def wizard_models(req:Request,t:str='',q:str='',free:str=''):
     <label>Output $/1M<input name=fallback_output inputmode=decimal autocomplete=off></label>
     <button name=action value=review>Review the ticked models</button>
     <button name=action value=allfree>Review all free chat models listed (up to {WIZARD_MAX})</button></form>"""
-    return page('Choose models',nav('/providers')+f'<p>{escape(entry["provider"])}: {escape(entry["note"])}</p><p>{shown}Only chat models can be added here. Nothing is switched on until the tests pass.</p>'+search+choose)
+    return page('Choose models',nav('/providers')+f'<p>{escape(entry["provider"])}: {escape(entry["note"])}</p><p>{shown}Only chat models can be added here. Nothing is switched on until the tests pass.</p>'+progress+search+choose)
 
 def wizard_selection(entry,fields):
     """(rows to add, skipped) from a wizard form. Everything is re-derived from the stored

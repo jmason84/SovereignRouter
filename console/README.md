@@ -55,6 +55,10 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
    the daily run, and adds the models that pass. Added entries are `sensitive_cleared: false` and
    `spillway_sensitive_excluded: true`; free ones are `public_data_only`. Routing rules are unchanged.
 
+Step 2 shows a probe progress panel built from `probe-status`. "Watch live" reloads it every 5 seconds without the tick
+form (a reload would clear unsent ticks). Models and already-added wizard rows show `Tool-Proven`, `Slow Dribbler` and
+`Reasoning Leak` badges when the route's `probe` block sets `tool_call_ok`, `slow_dribbler` or `reasoning_leak` to true.
+
 **Remove a provider** (`/providers/remove`): choose the provider and type its name. The key moves to
 `<provider>.key.prev` (so "Put back the previous key" on API keys restores it), and the keeper switches off every route
 of that provider (`enabled: false`, registry backed up first, nothing deleted). A custom provider's name and base URL are

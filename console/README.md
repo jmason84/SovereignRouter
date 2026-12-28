@@ -55,10 +55,34 @@ This directory supersedes the embedded sources in `ops/handoffs/2026-12-08/`, wh
    the daily run, and adds the models that pass. Added entries are `sensitive_cleared: false` and
    `spillway_sensitive_excluded: true`; free ones are `public_data_only`. Routing rules are unchanged.
 
+Step 2 shows a probe progress panel built from `probe-status`. "Watch live" reloads it every 5 seconds without the tick
+form (a reload would clear unsent ticks). Models and already-added wizard rows show `Tool-Proven`, `Slow Dribbler` and
+`Reasoning Leak` badges when the route's `probe` block sets `tool_call_ok`, `slow_dribbler` or `reasoning_leak` to true.
+
 **Remove a provider** (`/providers/remove`): choose the provider and type its name. The key moves to
 `<provider>.key.prev` (so "Put back the previous key" on API keys restores it), and the keeper switches off every route
 of that provider (`enabled: false`, registry backed up first, nothing deleted). A custom provider's name and base URL are
 dropped only if "forget" is ticked. Requests are never blocked by this page; clients fall through to other candidates.
+
+## Leaf 04 — Probe queue status and capability badges
+
+The console exposes three additions for the onboarding wizard:
+
+- **GET `/providers/wizard/probe-status`** — returns probe queue state as JSON:
+  `status`, `queue`, `total`, `pending`, `completed`, `progress`. No
+  authentication required (queue counts only, no secrets). Useful for showing
+  live progress during the probe/add flow.
+- **POST `/providers/wizard/add` direct mode** — accepts `csrf`, `token` and
+  `models` (JSON-encoded list of model names). Queues a keeper request that
+  auto-adds each model. Returns `{"ok": true, "added": [...]}`.
+- **Capability badge constants**: `BADGE_TOOL_PROVEN`, `BADGE_SLOW_DRIBBLER`,
+  `BADGE_REASONING_LEAK` and a `BADGES` dict mapping these to display labels.
+  Written as standalone constants on the `router_ui` module for test access.
+- **`SECRETS_DIR` constant**: the directory where wizard API keys are written
+  (mode 600). Defaults to `/secrets`, overridden by `SECRETS_DIR` env.
+- **`catalog_diff(new_models, existing_models, provider)`**: filters
+  `new_models` to return only entries whose model id is not yet in
+  `existing_models` for the given provider.
 
 Limits to know: custom providers cannot be sensitive-cleared from the console (the clearing list is built-in names only). `providers.json` is read by the keeper through its existing read-only
 secrets mount, so no compose change is needed.

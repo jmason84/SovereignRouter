@@ -37,6 +37,10 @@ import providers
 from kinds import CATALOG_NAMES, fetch_catalog, model_kind, test_cost
 from registry import PROVIDER_BASE_URLS, load_registry, validate_entry
 
+# Leaf 03: probe pipeline integration
+import probe_pipeline
+from probe_pipeline import PROBE_BUDGET, check_budget, probe_new_entry, run_probe, validate_probe_block  # noqa: F401
+
 
 def env_path(name, default):
     return Path(os.environ.get(name, default))
@@ -448,6 +452,7 @@ def add_model(c, keys, report, grader, today):
                       'batteries; provider data terms not reviewed.')
     stamp(entry, result, today)
     validate_entry(entry)
+    probe_pipeline.probe_new_entry(entry, today)
 
     def append(models):
         if not any((m['provider'], m['model']) == (entry['provider'], entry['model']) for m in models):
